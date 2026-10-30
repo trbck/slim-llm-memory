@@ -44,3 +44,7 @@ def test_public_api_imports_without_optional_extras():
     mod = importlib.import_module("slim_llm_memory")
     missing = [n for n in mod.__all__ if not hasattr(mod, n)]
     assert not missing, f"__all__ names not importable: {missing}"
+
+
+def test_slim_memory_script_is_installed():
+    assert _pyproject()["project"]["scripts"]["slim-memory"] == "slim_llm_memory.cli:main"

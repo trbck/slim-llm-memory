@@ -636,7 +636,7 @@ class Topic:
         for idx, sc in kw:
             c = cands.get(idx)
             if c is None:
-                cands[idx] = Cand(self, idx, cos=float(store.vectors[idx] @ qv), bm=sc, in_dense=False, in_kw=True)
+                cands[idx] = Cand(self, idx, cos=(0.0 if mode == "keyword" else float(store.vectors[idx] @ qv)), bm=sc, in_dense=False, in_kw=True)
             else:
                 c.bm, c.in_kw = sc, True
         return list(cands.values())
@@ -664,7 +664,8 @@ class Topic:
         ``entity="Postgres"`` keeps only chunks whose extracted entities include it (see ``add(enrich=)``).
         """
         t0 = time.perf_counter()
-        qv = _normalise(np.asarray(self.memory.embedder.embed([prompt])[0], dtype=np.float32))
+        qv = (np.empty(0, dtype=np.float32) if mode == "keyword" else
+              _normalise(np.asarray(self.memory.embedder.embed([prompt])[0], dtype=np.float32)))
         t1 = time.perf_counter()
         rr = resolve_reranker(rerank)
         if rr is not None and rerank_margin is None and rerank == "auto":

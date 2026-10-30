@@ -111,6 +111,66 @@ s.history(5)                                        # the last 5 turns, in order
 
 With `[graph]` installed, `[[wikilinks]]` in your documents become links when you add them.
 
+## Derived indexes for read-only agents
+
+Install the CLI and MCP adapter with `uv tool install -e ".[mcp]"` (or `pip install ".[mcp]"`).
+Use code to own the indexed facts and give agents only the read verbs:
+
+```sh
+slim-memory index --path ~/notes-memory --topic project ./notes ./decisions.md
+slim-memory-mcp --read-only --mode keyword --path ~/notes-memory
+claude mcp add -s user memory -- slim-memory-mcp --read-only --mode keyword --path ~/notes-memory
+```
+
+`index` recursively reads UTF-8 `.md`, `.txt`, and `.rst` files, skipping hidden
+folder entries; explicit file arguments can use any suffix. Document names are
+absolute resolved source paths, so duplicate basenames stay distinct and recall
+hits can be cited directly. It emits one JSON object:
+`{"topic":"project","docs":2,"changed":2,"removed":0,"ms":12.3}`.
+`docs`, `changed`, and `removed` count documents, including all existing documents
+in the topic for `docs`. An unchanged run reports `changed: 0` and makes no
+embedding calls. Changed documents reuse unchanged chunks. Indexed files that
+no longer exist are removed; omitted live files and manually stored notes stay.
+An empty file clears its indexed passages. A hidden per-topic source hash
+manifest is replaced atomically after successful indexing, so interrupted runs
+can be retried. Use one indexing writer per topic.
+
+Evaluate recorded retrieval cases without a chat-model call:
+
+```sh
+slim-memory eval --path ~/notes-memory --topic project cases.jsonl --mode keyword -k 10
+```
+
+Each JSONL row is `{"question":"why?","doc":"/absolute/source.md"}` (optional
+`ts` is ignored); `expect` can replace `doc` for the evaluator's existing text,
+document-name, or ID-prefix matching. Output is
+`{"mode":"keyword","n":30,"mrr":0.8,"hit1":0.7,"hitk":0.9}`.
+Empty cases return zero metrics. `-k` defaults to 10 and must be positive.
+Both commands accept `--path` (default `~/.slim-llm-memory/topics`), required
+`--topic`, `--embedder` (default `ollama:nomic-embed-text`), and `--ollama-url`
+(default `http://localhost:11434`). Offline tests and demos use `--embedder noop:64`.
+Indexing changed content uses the chosen embedder; `keyword` retrieval uses BM25
+and does not contact an embedding model. Dense and hybrid evaluation use it.
+
+`MemoryTools(..., read_only=False, mode="hybrid")` preserves the writable default.
+Modes are `dense`, `keyword`, and `hybrid`. Read-only objects reject `remember`
+and `forget` with `PermissionError`, including through dispatch.
+`mem.anthropic_tools()` and `mem.openai_tools()` filter schemas to the object's
+permissions; module-level adapters accept `read_only=True` too. Recall includes
+its effective `mode` in JSON. Answer uses the selected retrieval mode and still
+requires a chat model unless it refuses for insufficient evidence.
+
+The MCP flags `--read-only` (default off) and `--mode` (default `hybrid`) apply
+the same policy. Read-only servers advertise only `recall`, `answer`, and `topics`,
+release topic locks after each call, and reload updated indexes on the next call.
+An indexing writer and a read can briefly contend; clients should fall back to
+source-file search on a tool error and retry on their next turn.
+
+Check this surface without network or model loading:
+`uv run --extra test --extra mcp pytest -q tests/test_tools.py tests/test_cli.py tests/test_packaging.py`.
+The full suite includes optional model-loading checks and is excluded by the
+Helm integration plan.
+
 ## For agents: five tools, an MCP server, and an API sheet
 
 An agent needs five verbs: remember, recall, forget, answer, topics. `MemoryTools` gives them

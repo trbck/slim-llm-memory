@@ -370,10 +370,13 @@ class Library:
         if rr is not None and rerank_margin is None and rerank == "auto":
             rerank_margin = RERANK_MARGIN
         t0 = time.perf_counter()
-        qv = _normalise(np.asarray(self.embedder.embed([prompt])[0], dtype=np.float32))
+        qv = (np.empty(0, dtype=np.float32) if mode == "keyword" else
+              _normalise(np.asarray(self.embedder.embed([prompt])[0], dtype=np.float32)))
         t1 = time.perf_counter()
         if not cands:
-            return Result(prompt, [], (t1 - t0) * 1000, 0.0, max_words)
+            result = Result(prompt, [], (t1 - t0) * 1000, 0.0, max_words)
+            result.mode = mode
+            return result
 
         if route == "auto":
             total = sum(len(t) for t, _ in cands)
@@ -387,6 +390,8 @@ class Library:
         route_ms = 0.0
         per_topic: dict[str, float] = {}
         rerank_skipped = False
+        if mode == "keyword":
+            use_route = False  # BM25 must search every topic; centroid routing needs embeddings.
         if use_route:
             r0 = time.perf_counter()
             _, chosen = self._route_vec(qv, cands, m, ROUTE_MARGIN, ROUTE_MIN_SCORE)
