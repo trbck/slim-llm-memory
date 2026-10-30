@@ -105,7 +105,8 @@ def grounded_answer(asker: Any, question: str, *, model: str, k: int, mode: str,
     r = asker.ask(query, k=k, mode=mode, rerank=rerank, min_score=min_score)
     if rewrite and query != question and not r.hits:
         r = asker.ask(question, k=k, mode=mode, rerank=rerank, min_score=min_score)
-    if not r.hits or (refuse_below is not None and r.top.score < refuse_below):
+    # Keyword hits carry no cosine confidence: require a lexical match only.
+    if not r.hits or (mode != "keyword" and refuse_below is not None and r.top.score < refuse_below):
         if stream:
             return iter([REFUSAL])
         return Answer(REFUSAL, hits=list(r.hits), context=r.context, citations=[], refused=True, query=query)

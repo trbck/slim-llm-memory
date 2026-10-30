@@ -158,7 +158,10 @@ and `forget` with `PermissionError`, including through dispatch.
 `mem.anthropic_tools()` and `mem.openai_tools()` filter schemas to the object's
 permissions; module-level adapters accept `read_only=True` too. Recall includes
 its effective `mode` in JSON. Answer uses the selected retrieval mode and still
-requires a chat model unless it refuses for insufficient evidence.
+requires a chat model unless it refuses for insufficient evidence. Keyword answers
+require at least one lexical match and ignore the cosine `refuse_below` threshold;
+dense and hybrid answers retain the cosine threshold. Keyword hit scores remain
+zero rather than presenting invented cosine confidence.
 
 The MCP flags `--read-only` (default off) and `--mode` (default `hybrid`) apply
 the same policy. Read-only servers advertise only `recall`, `answer`, and `topics`,

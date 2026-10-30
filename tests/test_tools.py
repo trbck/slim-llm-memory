@@ -218,7 +218,7 @@ def test_recall_uses_mode(tmp_path, topic_name, monkeypatch):
         out = mem.recall("zebra", topic=topic_name)
         assert out["mode"] == "keyword"
         assert out["hits"][0]["doc"] == "z"
-        assert mem.answer("zebra", topic=topic_name, refuse_below=100)["refused"]
+        assert mem.answer("quokka", topic=topic_name, refuse_below=100)["refused"]
 
 
 def test_invalid_search_mode_rejected(tmp_path):
@@ -264,3 +264,37 @@ def test_empty_keyword_library_reports_mode(tmp_path):
     with MemoryTools(tmp_path / "lib", embedder="noop:64", mode="keyword") as mem:
         result = mem.recall("anything")
         assert result["mode"] == "keyword" and result["hits"] == []
+
+
+@pytest.mark.parametrize("topic_name", [None, "t"])
+def test_keyword_answer_uses_lexical_match_without_cosine_gate(tmp_path, topic_name, monkeypatch):
+    from slim_llm_memory import llm
+    with MemoryTools(tmp_path / "lib", embedder="noop:64", mode="keyword") as mem:
+        mem.remember("t", "zebra stripes", name="z")
+        def no_embedding(*args):
+            pytest.fail("keyword answer must not embed")
+        monkeypatch.setattr(mem.lib.embedder, "embed", no_embedding)
+        requests = []
+        def local_chat(model, messages, **kwargs):
+            requests.append(messages)
+            return "Zebras have stripes [1]."
+        monkeypatch.setattr(llm, "chat", local_chat)
+        result = mem.answer("zebra", topic=topic_name)
+        assert not result["refused"]
+        assert result["answer"] == "Zebras have stripes [1]."
+        assert result["sources"][0]["doc"] == "z"
+        assert len(requests) == 1
+        assert "zebra stripes" in requests[0][1]["content"]
+        assert mem.answer("quokka", topic=topic_name)["refused"]
+        assert len(requests) == 1
+
+
+@pytest.mark.parametrize("mode", ["dense", "hybrid"])
+def test_nonkeyword_answer_keeps_cosine_refusal(tmp_path, mode, monkeypatch):
+    from slim_llm_memory import llm
+    with MemoryTools(tmp_path / "lib", embedder="noop:64", mode=mode) as mem:
+        mem.remember("t", "zebra stripes", name="z")
+        def no_chat(*args, **kwargs):
+            pytest.fail("cosine refusal must avoid the chat model")
+        monkeypatch.setattr(llm, "chat", no_chat)
+        assert mem.answer("zebra stripes", topic="t", refuse_below=2)["refused"]
