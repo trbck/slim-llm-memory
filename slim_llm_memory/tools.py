@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .embed import Embedder
+from . import readiness
 from .libraries import Library, library
 from .topics import DEFAULT_OLLAMA
 
@@ -197,7 +198,14 @@ class MemoryTools:
                 "sources": [hits[i - 1] for i in a.citations if 0 < i <= len(hits)], "hits": hits}
 
     def topics(self) -> dict[str, Any]:
-        return {"topics": [{"name": t.name, "docs": t.docs, "chunks": t.chunks} for t in self.lib.topics()]}
+        rows = []
+        for topic in self.lib.topics():
+            row = {"name": topic.name, "docs": topic.docs, "chunks": topic.chunks}
+            pending = readiness.state(topic.path)["pending"]
+            if pending:
+                row.update(state="pending", pending_docs=sorted(pending))
+            rows.append(row)
+        return {"topics": rows}
 
     def anthropic_tools(self) -> list[dict[str, Any]]:
         return anthropic_tools(read_only=self.read_only)
@@ -242,6 +250,7 @@ class MemoryTools:
             raise KeyError(f"no topic {topic!r}; known: {[t.name for t in self.lib.topics()]}") from None
         if archived:
             raise KeyError(f"topic {topic!r} is archived; restore it first")
+        readiness.require_ready(self.lib._dir(*self.lib._find(topic)))
         return self.lib.topic(topic)
 
     @staticmethod

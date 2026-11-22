@@ -133,7 +133,36 @@ embedding calls. Changed documents reuse unchanged chunks. Indexed files that
 no longer exist are removed; omitted live files and manually stored notes stay.
 An empty file clears its indexed passages. A hidden per-topic source hash
 manifest is replaced atomically after successful indexing, so interrupted runs
-can be retried. Use one indexing writer per topic.
+can be retried. CLI index writers are serialized with a library lock acquired
+before opening a topic snapshot.
+
+The CLI persists real embedding progress every four chunks. Set
+`--checkpoint-chunks N` to a positive batch size when a slower embedder needs
+smaller requests. After interruption, matching persisted chunks are skipped;
+the old tail is removed when the full replacement succeeds. Before a changed
+checkpointed document is mutated, `.checkpoint-state.json` marks it pending.
+While any document is pending, the affected topic refuses cited retrieval with
+an explicit **unavailable** error and retry/Grep guidance. Topic, library fan-out,
+keyword/dense/hybrid retrieval and read-only MCP obey the same boundary; unrelated
+topics can still be queried explicitly. An unavailable index is not a zero-hit
+search. MCP `topics` marks affected entries with `state: pending` and pending
+document names. CLI `eval` reports unavailable JSON and exits 2.
+
+The guard survives interruption/restart and clears only for documents whose full
+replacement, stale-tail pruning and graph work complete. Persisted embeddings
+remain reusable on retry, including when the source reverts to its earlier hash.
+A readiness epoch checked before/after retrieval detects an update that begins
+and clears during a query. Unchanged adds do not rewrite readiness metadata or
+re-embed. Programmatic `Topic.add` retains its single-update default of
+`checkpoint_chunks=0`; opt in with `checkpoint_chunks=N` for bounded durable
+batches.
+
+This is a conservative topic-level availability boundary over resumable in-place
+checkpoints. It does not stage a private generation, provide collection-wide
+transactions, redesign store power-loss durability, or retroactively identify
+partial stores written by older versions. Inspect/complete or archive any known
+legacy incomplete topic before serving it with a new reader. Raw store inspection
+remains possible for recovery; it is not the cited retrieval surface.
 
 Evaluate recorded retrieval cases without a chat-model call:
 
