@@ -64,4 +64,5 @@ slim_llm_memory = ["py.typed"]
 testpaths = ["tests"]
 python_files = "test_*.py"
 addopts = "-q --strict-markers"
+markers = ["real: needs Ollama and a model CLI; run with SLIM_WIKI_REAL=1 and -m real"]
 asyncio_mode = "auto"

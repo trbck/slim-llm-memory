@@ -232,6 +232,76 @@ Every result type (`Result`, `Hit`, `Answer`, `Report`, `Route`, `Added`) has `t
 on one page, written for a coding agent: paste it into the context of whatever is writing code
 against this package.
 
+## Wiki knowledge base
+
+A Markdown wiki in an Obsidian vault that a model keeps in order. You paste or drop material in; it is
+filed into topics, each topic gets a summary page, and named actions turn the wiki into a cited page
+for a role and a goal ("next steps for features, as a business process manager").
+
+```sh
+slim-memory wiki init  --vault ~/vault      # writes wiki.toml and the _wiki/ folder
+slim-memory wiki sync  --vault ~/vault --dry-run    # counts items and model calls first
+slim-memory wiki sync  --vault ~/vault      # file, summarise, rewrite the pages that changed
+slim-memory wiki run next-steps-bpm --vault ~/vault
+slim-memory wiki run meeting-prep --feature "Card checkout" --vault ~/vault
+slim-memory wiki run --goal "List open risks" --role "QA lead" --scope "features/*" --vault ~/vault
+slim-memory wiki serve --vault ~/vault      # front end on http://127.0.0.1:8765
+slim-memory wiki mcp   --vault ~/vault      # MCP server over stdio
+```
+
+Also: `status`, `move <item> <topic>` (pins the item there), `rename <old> <new>` (merges when the new
+name exists).
+
+```
+vault/
+  (your notes, never changed)
+  wiki.toml                 models, sources, seed topics, actions
+  _wiki/
+    inbox/                  one file per paste
+    topics/<name>.md        summary, key points, open questions, sources
+    actions/<date>-<action>.md
+    index.md                topics, most recently changed first
+    filing.md               where each item went and why
+    .index/                 search index and state; safe to delete, sync rebuilds it
+```
+
+```toml
+[models]                      # one model per job
+file      = "claude"          # claude, claude:<model>, ollama:<model>, or a [backends] name
+summarize = "ollama:qwen2.5:7b-instruct"
+act       = "claude"
+
+[backends.droid]              # any command-line model: prompt on stdin, answer on stdout
+cmd = ["droid", "exec", "-"]
+
+[topics]                      # optional seed names the filing model prefers
+"features/checkout" = "Checkout flow: requirements, decisions, open points"
+
+[[sources]]
+path = "."
+include = ["**/*.md"]
+
+[actions.meeting-prep]
+goal  = "Prepare {feature} to be presented at the next meeting"
+scope = ["features/*"]
+```
+
+- **Your edits are kept.** Generated text sits between `<!-- wiki:begin -->` and `<!-- wiki:end -->`;
+  whatever you write above or below survives every rewrite. `topic: <name>` in a note's frontmatter
+  files it there and pins it.
+- **Unchanged material costs nothing.** A second `sync` makes no model call and embeds nothing.
+  State is saved after every item, so an interrupted run continues where it stopped.
+- **`claude` sends note text to Anthropic.** It runs as a plain text model: no tools, no MCP servers,
+  none of your Claude Code hooks or settings. An `ollama:` model keeps a job on this machine.
+- **Front end.** Three views (Inbox `Alt+1`, Topics `Alt+2`, Actions `Alt+3`), a command palette on
+  Ctrl/Cmd+K, `?` for all shortcuts, the view and selection in the address bar, light and dark. It
+  listens on 127.0.0.1 only and refuses requests from other sites.
+- **MCP.** `claude mcp add wiki -- slim-memory wiki mcp --vault ~/vault` gives a client
+  `wiki_search`, `wiki_topics`, `wiki_topic`, `wiki_actions`, `wiki_paste`, `wiki_sync`, `wiki_run`.
+  `--read-only` leaves out the last three. Needs `pip install "slim-llm-memory[mcp]"`.
+
+Linux and macOS. Python 3.11+, or 3.10 with `pip install tomli`.
+
 ## Low-level API
 
 `topic()` is built on `Memory`, a vector index for when you want to manage ids and

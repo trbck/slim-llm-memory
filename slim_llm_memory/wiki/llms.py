@@ -11,6 +11,10 @@ from typing import Callable
 
 from . import WikiError
 
+# The claude CLI as a plain text-in, text-out model: no tools, no MCP servers, none of the user's hooks
+# or settings (they would be mixed into every summary), and no session file per call.
+CLAUDE_PLAIN = ["--tools", "", "--strict-mcp-config", "--no-session-persistence", "--setting-sources", ""]
+
 Backend = Callable[[str, "str | None", float], str]
 _registered: dict[str, Backend] = {}
 
@@ -58,7 +62,7 @@ def complete(spec: str, prompt: str, *, system: "str | None" = None, timeout: fl
     elif spec in backends:
         text = _command(spec, list(backends[spec]), f"{system}\n\n{prompt}" if system else prompt, timeout)
     elif head == "claude":
-        argv = ["claude", "-p"] + (["--model", model] if model else [])
+        argv = ["claude", "-p"] + (["--model", model] if model else []) + CLAUDE_PLAIN
         if system:
             argv += ["--append-system-prompt", system]
         text = _command(spec, argv, prompt, timeout)

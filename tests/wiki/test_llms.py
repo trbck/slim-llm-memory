@@ -60,6 +60,11 @@ def test_claude_argv(monkeypatch):
     assert llms.complete("claude:sonnet", "hi", system="be brief") == "out"
     assert seen["argv"][:4] == ["claude", "-p", "--model", "sonnet"] and seen["input"] == "hi"
     assert seen["argv"][-2:] == ["--append-system-prompt", "be brief"]
+    # plain text in, text out: no tools, no MCP servers, none of the user's hooks or settings, no session file
+    for flag in ("--strict-mcp-config", "--no-session-persistence"):
+        assert flag in seen["argv"]
+    assert seen["argv"][seen["argv"].index("--tools") + 1] == ""
+    assert seen["argv"][seen["argv"].index("--setting-sources") + 1] == ""
 
 
 def test_ollama_routes_to_chat(monkeypatch):

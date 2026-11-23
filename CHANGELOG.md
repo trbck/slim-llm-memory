@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **Wiki knowledge base** (`slim-memory wiki ...`, subpackage `slim_llm_memory.wiki`): an LLM-kept
+  Markdown wiki inside an Obsidian vault. `sync` files new notes and pastes into topics, writes a page
+  per topic and an ordered index; `run` answers a configured role and goal as a cited page; `serve` is
+  a local keyboard-driven front end; `mcp` exposes search, topics, paste, sync and run to MCP clients.
+  Models are pluggable per job: `claude` (the CLI), `ollama:<model>`, or any command-line tool.
+  Hand edits are kept: text outside the generated block of a page survives, and `topic:` in a note's
+  frontmatter decides where it is filed. Standard library only; the package root does not import it.
+- Checkpointed indexing (`Topic.add(checkpoint_chunks=...)`) and a readiness gate that keeps retrieval
+  off a store whose index run has not finished.
+
 ## 0.2.1 — 2026-09-14
 
 Fixes from a review of 0.2.0, all with tests:
