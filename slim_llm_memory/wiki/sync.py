@@ -1,0 +1,156 @@
+"""The pipeline: look for changes, file them, summarise, rewrite the pages that changed.
+
+State is saved after every item, so a run that stops (a model that is down, Ctrl-C) loses nothing
+and the next run carries on with what is left.
+"""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from . import ingest, notes, organize, pages
+from .config import Config
+from .state import State, WikiLock
+
+LOCK_WAIT = 60.0
+
+
+@dataclass
+class Report:
+    filed: int = 0
+    refreshed: int = 0
+    removed: int = 0
+    summarized: int = 0
+    topics_written: int = 0
+    skipped: list[tuple[str, str]] = field(default_factory=list)
+    pending: int = 0
+    llm_calls: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def _needs_summary(state: State, doc: str) -> bool:
+    record = state.items[doc]
+    return not record.get("summary") or record.get("summary_hash") != record.get("hash")
+
+
+def _source_text(state: State, doc: str) -> "str | None":
+    try:
+        return notes.split(Path(state.items[doc]["source"]).read_text(encoding="utf-8"))[1]
+    except (OSError, UnicodeDecodeError, KeyError):
+        return None
+
+
+def plan(cfg: Config) -> Report:
+    """What a sync would do, as counts. Writes nothing and asks no model."""
+    state = State.load(cfg.index_dir)
+    scan = ingest.scan(cfg, state)
+    unfiled = [i for i in scan.new if not notes.clean_topic(i.front.get("topic", ""))]
+    touched = {i.doc for i in scan.new + scan.changed}
+    summaries = len(touched | {d for d in state.items if d not in scan.removed and _needs_summary(state, d)})
+    targets = {notes.clean_topic(i.front["topic"]) for i in scan.new if i not in unfiled}
+    targets |= {state.items[i.doc]["topic"] for i in scan.changed}
+    targets |= {state.items[d]["topic"] for d in scan.removed}
+    targets |= {t for t in state.topics if pages.topic_stale(cfg, state, t)}
+    return Report(skipped=scan.skipped, pending=len(scan.new) + len(scan.changed),
+                  llm_calls=len(unfiled) + summaries + len(targets) + (1 if unfiled else 0))
+
+
+def _write_pages(cfg: Config, state: State, topics: "set[str] | None", report: Report) -> None:
+    for topic in sorted(set(state.topics) if topics is None else topics):
+        if pages.write_topic(cfg, state, topic):
+            report.topics_written += 1
+    pages.write_index(cfg, state)
+    pages.write_filing(cfg, state)
+
+
+def sync(cfg: Config, *, limit: "int | None" = None, only: "list[str] | None" = None) -> Report:
+    """Bring the wiki up to date with the sources. ``only`` narrows the run to the named items."""
+    cfg.ensure_dirs()
+    report = Report()
+    with WikiLock(cfg.index_dir, "sync", wait=LOCK_WAIT):
+        state = State.load(cfg.index_dir)
+        lib = organize.open_library(cfg)
+        try:
+            scan = ingest.scan(cfg, state)
+            report.skipped = scan.skipped
+            wanted = None if only is None else set(only)
+            new = [i for i in scan.new if wanted is None or i.doc in wanted]
+            changed = [i for i in scan.changed if wanted is None or i.doc in wanted]
+            if limit is not None:
+                new, left = new[:max(0, limit)], new[max(0, limit):]
+                report.pending = len(left)
+            touched: set[str] = set()
+
+            if wanted is None:
+                for doc in scan.removed:
+                    touched.add(state.items[doc]["topic"])
+                    organize.remove_item(cfg, state, lib, doc)
+                    report.removed += 1
+                state.save()
+
+            for item, is_new in [(i, False) for i in changed] + [(i, True) for i in new]:
+                if is_new:
+                    touched.add(organize.file_item(cfg, state, lib, item))
+                    report.filed += 1
+                else:
+                    touched.add(state.items[item.doc]["topic"])
+                    touched.add(organize.refresh_item(cfg, state, lib, item))
+                    report.refreshed += 1
+                state.save()                               # filed: a later failure must not lose this
+                if pages.summarize_item(cfg, state, item.doc, item.text):
+                    report.summarized += 1
+                state.save()
+
+            for doc in sorted(state.items):                # left without a summary by an earlier, interrupted run
+                if (wanted is None or doc in wanted) and _needs_summary(state, doc):
+                    text = _source_text(state, doc)
+                    if text is not None and pages.summarize_item(cfg, state, doc, text):
+                        report.summarized += 1
+                        touched.add(state.items[doc]["topic"])
+                        state.save()
+
+            _write_pages(cfg, state, None if wanted is None else touched, report)
+            state.last_sync = datetime.now().isoformat(timespec="seconds")
+            report.llm_calls = report.summarized + report.topics_written + sum(
+                1 for i in new if state.items[i.doc].get("reason") != "set in the note")
+        finally:
+            state.save()
+            lib.close()
+    return report
+
+
+def status(cfg: Config) -> dict[str, Any]:
+    state = State.load(cfg.index_dir)
+    scan = ingest.scan(cfg, state)
+    return {"vault": str(cfg.vault), "topics": len(pages.list_topics(cfg, state)), "items": len(state.items),
+            "pending": len(scan.new) + len(scan.changed), "last_sync": state.last_sync}
+
+
+def _edit(cfg: Config, command: str, change) -> Any:
+    """Run one hand correction under the lock, then rewrite the pages it touched."""
+    cfg.ensure_dirs()
+    with WikiLock(cfg.index_dir, command, wait=LOCK_WAIT):
+        state = State.load(cfg.index_dir)
+        lib = organize.open_library(cfg)
+        try:
+            result = change(state, lib)
+            _write_pages(cfg, state, None, Report())
+        finally:
+            state.save()
+            lib.close()
+    return result
+
+
+def move(cfg: Config, doc: str, topic: str) -> str:
+    def change(state: State, lib) -> str:
+        organize.move(cfg, state, lib, doc, topic)
+        return state.items[doc]["topic"]
+    return _edit(cfg, "move", change)
+
+
+def rename(cfg: Config, old: str, new: str) -> int:
+    return _edit(cfg, "rename", lambda state, lib: organize.rename(cfg, state, lib, old, new))

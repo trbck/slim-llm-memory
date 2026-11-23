@@ -19,6 +19,15 @@ def _parser() -> argparse.ArgumentParser:
 
     add("init", "write wiki.toml and create the wiki folders")
     add("status", "counts: topics, items, pending, last sync")
+    command = add("sync", "file new material, summarise, rewrite the pages that changed")
+    command.add_argument("--dry-run", action="store_true", help="only count what would be done and the model calls")
+    command.add_argument("--limit", type=int, default=None, help="file at most N new items in this run")
+    command = add("move", "put one item into a topic and pin it there")
+    command.add_argument("doc")
+    command.add_argument("topic")
+    command = add("rename", "rename a topic; merges when the new name exists")
+    command.add_argument("old")
+    command.add_argument("new")
     return parser
 
 
@@ -27,8 +36,19 @@ def _run(args: argparse.Namespace, extra: list[str]) -> int:
         print(config.init(args.vault))
         return 0
     cfg = config.load(args.vault)
+    from . import sync
     if args.command == "status":
-        print(json.dumps({"vault": str(cfg.vault)}))
+        print(json.dumps(sync.status(cfg)))
+        return 0
+    if args.command == "sync":
+        report = sync.plan(cfg) if args.dry_run else sync.sync(cfg, limit=args.limit)
+        print(json.dumps(report.to_dict()))
+        return 0
+    if args.command == "move":
+        print(json.dumps({"doc": args.doc, "topic": sync.move(cfg, args.doc, args.topic)}))
+        return 0
+    if args.command == "rename":
+        print(json.dumps({"old": args.old, "new": args.new, "moved": sync.rename(cfg, args.old, args.new)}))
         return 0
     raise WikiError(f"unknown command {args.command!r}")
 
@@ -39,4 +59,5 @@ def main(argv: list[str]) -> int:
         return _run(args, extra)
     except WikiError as exc:
         print(str(exc), file=sys.stderr)
-        return 1 if type(exc).__name__ == "LLMError" else 2
+        from .llms import LLMError
+        return 1 if isinstance(exc, LLMError) else 2
