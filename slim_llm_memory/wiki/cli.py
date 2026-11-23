@@ -28,6 +28,8 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--role", default=None)
     command.add_argument("--scope", action="append", default=[], help="topic glob; repeat for more")
     command.add_argument("--model", default=None)
+    command = add("serve", "local page for pasting, reading topics and running actions")
+    command.add_argument("--port", type=int, default=8765)
     command = add("move", "put one item into a topic and pin it there")
     command.add_argument("doc")
     command.add_argument("topic")
@@ -61,6 +63,13 @@ def _run(args: argparse.Namespace, extra: list[str]) -> int:
         extra.clear()
         print(actions.run(cfg, args.action, params=params, goal=args.goal, role=args.role,
                           scope=tuple(args.scope), model=args.model))
+        return 0
+    if args.command == "serve":
+        from . import web
+        try:
+            web.serve(cfg, args.port)
+        except OSError as exc:
+            raise WikiError(f"cannot listen on port {args.port}: {exc}") from None
         return 0
     if args.command == "move":
         print(json.dumps({"doc": args.doc, "topic": sync.move(cfg, args.doc, args.topic)}))

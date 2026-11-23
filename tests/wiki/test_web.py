@@ -1,0 +1,185 @@
+import threading
+import time
+from pathlib import Path
+
+import httpx
+import pytest
+
+from slim_llm_memory.wiki import config, llms, pages, sync
+from slim_llm_memory.wiki.state import State
+from slim_llm_memory.wiki.web import make_server
+
+BOTH = '{"topic": "features/checkout", "reason": "r"}\nLINE: Checkout line.\n## Summary\nCheckout summary text.'
+MEET = '{"topic": "meetings", "reason": "r"}\nLINE: L.\n## Summary\ns'
+
+
+@pytest.fixture
+def srv(vault, fake_llm):
+    cfg = config.load(vault)
+    server = make_server(cfg, 0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address[:2]
+    yield f"http://{host}:{port}", cfg
+    server.shutdown()
+    server.stop_worker()
+    server.server_close()
+
+
+def wait_until(check, seconds=20.0):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if check():
+            return
+        time.sleep(0.05)
+    raise AssertionError("timed out waiting")
+
+
+def row(url, key):
+    return next((r for r in httpx.get(f"{url}/api/recent").json() if r["key"] == key), {"status": ""})
+
+
+def synced(vault, cfg, fake_llm):
+    (vault / "a.md").write_text("The card payment form needs a refund button.")
+    (vault / "b.md").write_text("---\ntopic: meetings\n---\nStandup: discussed the roadmap.")
+    fake_llm.default = BOTH
+    sync.sync(cfg)
+    fake_llm.default = "ok [1]"
+
+
+def test_paste_saves_and_worker_files_it(srv, fake_llm):
+    url, cfg = srv
+    fake_llm.default = MEET
+    r = httpx.post(f"{url}/api/paste", json={"text": "standup notes from monday", "title": "Standup"})
+    assert r.status_code == 200 and r.json()["doc"].startswith("inbox/")
+    key = r.json()["doc"]
+    wait_until(lambda: row(url, key)["status"] == "filed")
+    assert row(url, key)["detail"] == "meetings" and row(url, key)["title"] == "Standup"
+    assert (cfg.topics_dir / "meetings.md").exists()
+
+
+def test_blank_paste_is_400(srv):
+    url, _ = srv
+    r = httpx.post(f"{url}/api/paste", json={"text": "  "})
+    assert r.status_code == 400 and "nothing to save" in r.json()["error"]
+
+
+def test_too_large_is_413(srv):
+    url, _ = srv
+    assert httpx.post(f"{url}/api/paste", json={"text": "x" * (6 * 1024 * 1024)}).status_code == 413
+
+
+def test_bad_json_is_400(srv):
+    url, _ = srv
+    r = httpx.post(f"{url}/api/paste", content=b"{nope", headers={"Content-Type": "application/json"})
+    assert r.status_code == 400
+
+
+def test_post_must_be_json(srv):
+    """A form post is what another web page could send to this port without asking; it is refused."""
+    url, cfg = srv
+    assert httpx.post(f"{url}/api/paste", data={"text": "sneaky"}).status_code == 415
+    assert not cfg.inbox_dir.exists() or list(cfg.inbox_dir.iterdir()) == []
+
+
+def test_foreign_origin_and_host_are_refused(srv):
+    url, _ = srv
+    r = httpx.post(f"{url}/api/paste", json={"text": "x y"}, headers={"Origin": "http://evil.example"})
+    assert r.status_code == 403
+    assert httpx.get(f"{url}/api/topics", headers={"Host": "evil.example"}).status_code == 403
+
+
+def test_same_title_twice_keeps_both(srv, fake_llm):
+    url, cfg = srv
+    fake_llm.default = MEET
+    a = httpx.post(f"{url}/api/paste", json={"text": "one", "title": "Notes"}).json()["doc"]
+    b = httpx.post(f"{url}/api/paste", json={"text": "two", "title": "Notes"}).json()["doc"]
+    assert a != b and len(list(cfg.inbox_dir.iterdir())) == 2
+    wait_until(lambda: row(url, a)["status"] == "filed" and row(url, b)["status"] == "filed")
+
+
+def test_llm_failure_shows_failed_and_keeps_file(srv, fake_llm):
+    url, cfg = srv
+    fake_llm.replies = [llms.LLMError("fake: down")]
+    key = httpx.post(f"{url}/api/paste", json={"text": "some text here"}).json()["doc"]
+    wait_until(lambda: row(url, key)["status"] == "failed")
+    assert "fake" in row(url, key)["detail"] and len(list(cfg.inbox_dir.iterdir())) == 1
+
+
+def test_topics_and_topic_routes(srv, vault, fake_llm):
+    url, cfg = srv
+    synced(vault, cfg, fake_llm)
+    listed = httpx.get(f"{url}/api/topics").json()
+    assert listed == pages.list_topics(cfg, State.load(cfg.index_dir))
+    assert "features/checkout" in [t["name"] for t in listed]
+    t = httpx.get(f"{url}/api/topic", params={"name": "features/checkout"}).json()
+    assert "## Summary" in t["text"] and t["docs"][0]["doc"].startswith("vault/") and Path(t["path"]).is_absolute()
+    assert httpx.get(f"{url}/api/topic", params={"name": "nope"}).status_code == 404
+
+
+def test_actions_route_lists_params(srv):
+    url, _ = srv
+    acts = {a["name"]: a for a in httpx.get(f"{url}/api/actions").json()}
+    assert acts["meeting-prep"]["params"] == ["feature"]
+    assert acts["next-steps-bpm"]["role"] == "Business process manager"
+
+
+def test_run_route_writes_page(srv, vault, fake_llm):
+    url, cfg = srv
+    synced(vault, cfg, fake_llm)
+    fake_llm.replies = ["Do X [1]."]
+    key = httpx.post(f"{url}/api/run", json={"name": "next-steps-bpm", "params": {}}).json()["key"]
+    wait_until(lambda: row(url, key)["status"] == "done")
+    page = httpx.get(f"{url}/api/page", params={"path": row(url, key)["detail"]}).json()
+    assert "Do X [1]." in page["text"] and row(url, key)["kind"] == "run"
+
+
+def test_run_failure_is_reported(srv, vault, fake_llm):
+    url, cfg = srv
+    synced(vault, cfg, fake_llm)
+    key = httpx.post(f"{url}/api/run", json={"name": "meeting-prep", "params": {}}).json()["key"]
+    wait_until(lambda: row(url, key)["status"] == "failed")
+    assert "--feature" in row(url, key)["detail"]
+
+
+def test_run_unknown_action_is_400(srv):
+    url, _ = srv
+    assert httpx.post(f"{url}/api/run", json={"name": "nope"}).status_code == 400
+
+
+def test_page_route_refuses_files_outside_wiki(srv, vault):
+    url, cfg = srv
+    (vault / "secret.md").write_text("mine")
+    assert httpx.get(f"{url}/api/page", params={"path": str(vault / "secret.md")}).status_code == 403
+    assert httpx.get(f"{url}/api/page", params={"path": "/etc/passwd"}).status_code == 403
+    cfg.ensure_dirs()
+    assert httpx.get(f"{url}/api/page", params={"path": str(cfg.index_dir / "state.json")}).status_code == 403
+    assert httpx.get(f"{url}/api/page", params={"path": str(cfg.topics_dir / "none.md")}).status_code == 404
+
+
+def test_unknown_route_is_404(srv):
+    url, _ = srv
+    assert httpx.get(f"{url}/api/nope").status_code == 404
+
+
+def test_binds_loopback(vault):
+    server = make_server(config.load(vault), 0, start_worker=False)
+    try:
+        assert server.server_address[0] == "127.0.0.1"
+    finally:
+        server.server_close()
+
+
+def test_page_follows_kit_patterns(srv):
+    url, _ = srv
+    r = httpx.get(url)
+    html = r.text
+    assert r.headers["content-type"].startswith("text/html") and "default-src 'none'" in r.headers["content-security-policy"]
+    for token in ("--ui-bg: #f4f5f7", "--ui-accent: #00669f", '[data-theme="dark"]', "--ui-bg: #101317",
+                  "prefers-color-scheme"):
+        assert token in html
+    for marker in ("data-ui-region", 'class="ui-skip"', "COMMANDS", "Alt+1", "Alt+2", "Alt+3", "hashchange",
+                   "obsidian://open", "textContent", 'role="listbox"', "F6"):
+        assert marker in html
+    assert "innerHTML" not in html and "transition" not in html and "animation" not in html
+    assert "http://" not in html and "https://" not in html          # no external requests

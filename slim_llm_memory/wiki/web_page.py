@@ -1,0 +1,655 @@
+"""The front end of ``slim-memory wiki serve``: one page, no build step, no outside requests.
+
+It follows the rules of the sibling ``ui`` kit without importing it: the kit's ``--ui-*`` tokens
+(copied by value, light and dark), a fixed frame of regions, every action a command with a visible
+shortcut, a Ctrl/Cmd+K palette that lists the last used commands first, the view and the selection in
+the address bar, no motion, and text from the vault shown through ``textContent`` only.
+"""
+
+PAGE = r"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wiki</title>
+<script>
+(function () {
+  var saved = null;
+  try { saved = localStorage.getItem("ui-theme"); } catch (e) {}
+  var dark = saved ? saved === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
+  if (dark) document.documentElement.setAttribute("data-theme", "dark");
+})();
+</script>
+<style>
+:root {
+  --ui-bg: #f4f5f7;
+  --ui-panel: #ffffff;
+  --ui-raised: #eceef2;
+  --ui-select: #d9e9f5;
+  --ui-line: #d5d9e0;
+  --ui-line-strong: #76808f;
+  --ui-fg: #1a1d21;
+  --ui-fg-muted: #535c6c;
+  --ui-accent: #00669f;
+  --ui-up: #0d6e86;
+  --ui-down: #b93c0a;
+  --ui-warn: #7a5300;
+  --ui-row: 28px;
+  --ui-font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --ui-mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  --ui-bg: #101317;
+  --ui-panel: #171b21;
+  --ui-raised: #20262e;
+  --ui-select: #1a3147;
+  --ui-line: #2e3640;
+  --ui-line-strong: #6b7685;
+  --ui-fg: #e4e7ec;
+  --ui-fg-muted: #a3adba;
+  --ui-accent: #56b4e9;
+  --ui-up: #22b8c8;
+  --ui-down: #f0803c;
+  --ui-warn: #e69f00;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0;
+  background: var(--ui-bg);
+  color: var(--ui-fg);
+  font: 13px/1.4 var(--ui-font);
+  font-variant-numeric: tabular-nums;
+}
+button, input, textarea { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: -2px; }
+[hidden] { display: none !important; }
+.ui-kbd {
+  font: 11px var(--ui-mono);
+  color: var(--ui-fg-muted);
+  border: 1px solid var(--ui-line);
+  border-radius: 4px;
+  padding: 0 5px;
+  white-space: nowrap;
+}
+.ui-muted { color: var(--ui-fg-muted); }
+.ui-skip {
+  position: fixed; top: 4px; left: 4px; z-index: 70; padding: 4px 10px;
+  background: var(--ui-panel); border: 1px solid var(--ui-line-strong); border-radius: 4px;
+  transform: translateY(-200%);
+}
+.ui-skip:focus { transform: none; }
+
+.shell {
+  height: 100%;
+  display: grid;
+  grid-template: "top top" 36px "nav main" minmax(0, 1fr) "status status" 24px / 168px minmax(0, 1fr);
+}
+.top { grid-area: top; display: flex; align-items: center; gap: 12px; padding: 0 12px;
+       background: var(--ui-panel); border-bottom: 1px solid var(--ui-line); }
+.top h1 { font-size: 13px; margin: 0; font-weight: 600; }
+.top .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav { grid-area: nav; background: var(--ui-panel); border-right: 1px solid var(--ui-line); padding: 8px 0; }
+.nav a { display: flex; justify-content: space-between; align-items: center; height: var(--ui-row);
+         padding: 0 12px; color: inherit; text-decoration: none; }
+.nav a[aria-current="page"] { background: var(--ui-select); font-weight: 600; }
+.main { grid-area: main; min-height: 0; overflow: auto; padding: 12px; }
+.main:focus { outline: none; }
+.status { grid-area: status; display: flex; gap: 16px; align-items: center; padding: 0 12px; font-size: 12px;
+          background: var(--ui-panel); border-top: 1px solid var(--ui-line); color: var(--ui-fg-muted);
+          white-space: nowrap; overflow: hidden; }
+.status .err { color: var(--ui-down); overflow: hidden; text-overflow: ellipsis; }
+
+.btn { height: var(--ui-row); padding: 0 10px; display: inline-flex; align-items: center; gap: 8px;
+       background: var(--ui-raised); border: 1px solid var(--ui-line); border-radius: 4px; cursor: pointer; }
+a.btn { color: inherit; text-decoration: none; }
+.btn.primary { background: var(--ui-accent); border-color: var(--ui-accent); color: var(--ui-panel); }
+.btn.primary .ui-kbd { color: inherit; border-color: currentColor; }
+.btn:disabled { opacity: 0.6; cursor: default; }
+.panel { background: var(--ui-panel); border: 1px solid var(--ui-line); border-radius: 6px; }
+.panel > h2 { font-size: 12px; margin: 0; padding: 0 10px; height: var(--ui-row); line-height: var(--ui-row);
+              border-bottom: 1px solid var(--ui-line); color: var(--ui-fg-muted); font-weight: 600; }
+.pad { padding: 10px; }
+.field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.field label { font-size: 12px; color: var(--ui-fg-muted); }
+.field input, .field textarea { background: var(--ui-bg); border: 1px solid var(--ui-line-strong);
+                                border-radius: 4px; padding: 5px 8px; width: 100%; }
+.field textarea { height: 180px; resize: vertical; font-family: var(--ui-mono); font-size: 12px; }
+.row { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; }
+.row .field { flex: 1 1 160px; }
+.stack { display: flex; flex-direction: column; gap: 12px; }
+.note { min-height: 20px; }
+
+.list { min-height: calc(var(--ui-row) * 4); max-height: 100%; overflow: auto; }
+.opt { display: flex; align-items: center; gap: 10px; min-height: var(--ui-row); padding: 2px 10px;
+       border-bottom: 1px solid var(--ui-line); cursor: default; }
+.opt[aria-selected="true"] { background: var(--ui-select); }
+.opt.active { box-shadow: inset 2px 0 0 var(--ui-accent); }
+.opt .name { font-weight: 600; white-space: nowrap; }
+.opt .rest { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+             color: var(--ui-fg-muted); }
+.opt .tag { font: 11px var(--ui-mono); white-space: nowrap; }
+.tag.ok { color: var(--ui-up); } .tag.bad { color: var(--ui-down); } .tag.wait { color: var(--ui-warn); }
+.empty { padding: 10px; color: var(--ui-fg-muted); }
+
+.split { display: grid; grid-template-columns: minmax(220px, 340px) minmax(0, 1fr); gap: 12px; height: 100%; }
+.split > .panel { min-height: 0; display: flex; flex-direction: column; }
+.split .list, .split .body { flex: 1; min-height: 0; overflow: auto; }
+pre.page { margin: 0; padding: 10px; white-space: pre-wrap; overflow-wrap: anywhere;
+           font: 12px/1.5 var(--ui-mono); }
+.bar { display: flex; gap: 10px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--ui-line);
+       flex-wrap: wrap; }
+.bar .grow { flex: 1; min-width: 0; }
+
+.veil { position: fixed; inset: 0; z-index: 60; background: rgba(0, 0, 0, 0.35);
+        display: flex; justify-content: center; align-items: flex-start; padding: 12vh 12px 12px; }
+.sheet { width: 100%; max-width: 560px; max-height: 70vh; display: flex; flex-direction: column;
+         background: var(--ui-panel); border: 1px solid var(--ui-line-strong); border-radius: 8px; overflow: hidden; }
+.sheet input { border: 0; border-bottom: 1px solid var(--ui-line); background: transparent; padding: 10px 12px;
+               width: 100%; }
+.sheet .list { min-height: 0; }
+.opt .keys { margin-left: auto; display: flex; gap: 4px; }
+
+@media (max-width: 720px) {
+  .shell { grid-template: "top" 36px "nav" auto "main" minmax(0, 1fr) "status" 24px / minmax(0, 1fr); }
+  .nav { display: flex; padding: 0; border-right: 0; border-bottom: 1px solid var(--ui-line); }
+  .nav a { flex: 1; justify-content: center; gap: 6px; padding: 0 6px; }
+  .split { grid-template-columns: minmax(0, 1fr); height: auto; }
+  .split .list { max-height: 200px; }
+  .top .hide-narrow { display: none; }
+}
+</style>
+</head>
+<body>
+<a class="ui-skip" href="#main">Skip to content</a>
+<div class="shell">
+  <header class="top" data-ui-region="top bar" tabindex="-1">
+    <h1>Wiki</h1>
+    <span class="grow ui-muted" id="vault"></span>
+    <button class="btn" id="btn-palette" type="button">Commands <span class="ui-kbd" data-keys="Mod+K"></span></button>
+    <button class="btn hide-narrow" id="btn-keys" type="button">Shortcuts <span class="ui-kbd">?</span></button>
+    <button class="btn" id="btn-theme" type="button"><span id="theme-name">Dark</span> <span class="ui-kbd">t</span></button>
+  </header>
+
+  <nav class="nav" data-ui-region="navigation" tabindex="-1" aria-label="Views">
+    <a href="#/inbox" data-view="inbox">Inbox <span class="ui-kbd">Alt+1</span></a>
+    <a href="#/topics" data-view="topics">Topics <span class="ui-kbd">Alt+2</span></a>
+    <a href="#/actions" data-view="actions">Actions <span class="ui-kbd">Alt+3</span></a>
+  </nav>
+
+  <main class="main" id="main" data-ui-region="content" tabindex="-1">
+    <section id="view-inbox" class="stack" hidden>
+      <div class="panel">
+        <h2>Paste</h2>
+        <form class="pad stack" id="paste-form">
+          <div class="field">
+            <label for="paste-text">Text <span class="ui-kbd">n</span> puts the cursor here</label>
+            <textarea id="paste-text" spellcheck="false"></textarea>
+          </div>
+          <div class="row">
+            <div class="field"><label for="paste-title">Title (optional)</label><input id="paste-title"></div>
+            <div class="field"><label for="paste-source">Where it is from (optional)</label><input id="paste-source"></div>
+            <div class="field"><label for="paste-topic">Topic (optional; empty lets the model file it)</label><input id="paste-topic"></div>
+            <button class="btn primary" type="submit" id="btn-send">Send <span class="ui-kbd" data-keys="Mod+Enter"></span></button>
+          </div>
+          <div class="note" id="paste-note" role="status"></div>
+        </form>
+      </div>
+      <div class="panel">
+        <h2>Recent</h2>
+        <div class="list" id="recent" role="listbox" tabindex="0" aria-label="Recent items"></div>
+      </div>
+    </section>
+
+    <section id="view-topics" class="split" hidden>
+      <div class="panel">
+        <h2>Topics</h2>
+        <div class="list" id="topics" role="listbox" tabindex="0" aria-label="Topics"></div>
+      </div>
+      <div class="panel">
+        <div class="bar">
+          <strong class="grow" id="topic-name">No topic selected</strong>
+          <a class="btn" id="topic-open" hidden>Open in Obsidian <span class="ui-kbd">o</span></a>
+        </div>
+        <div class="body">
+          <pre class="page" id="topic-text"></pre>
+          <div class="list" id="topic-docs" role="listbox" tabindex="0" aria-label="Items in this topic"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="view-actions" class="split" hidden>
+      <div class="panel">
+        <h2>Actions</h2>
+        <div class="list" id="actions" role="listbox" tabindex="0" aria-label="Actions"></div>
+      </div>
+      <div class="panel">
+        <div class="bar">
+          <strong class="grow" id="action-name">No action selected</strong>
+          <a class="btn" id="action-open" hidden>Open in Obsidian <span class="ui-kbd">o</span></a>
+          <button class="btn primary" id="btn-run" type="button" disabled>Run <span class="ui-kbd" data-keys="Mod+Enter"></span></button>
+        </div>
+        <div class="body">
+          <div class="pad stack">
+            <div id="action-goal" class="ui-muted"></div>
+            <div class="row" id="action-params"></div>
+            <div class="note" id="action-note" role="status"></div>
+          </div>
+          <pre class="page" id="action-text"></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="status" data-ui-region="status bar" tabindex="-1">
+    <span id="st-counts">…</span>
+    <span id="st-sync"></span>
+    <span class="err" id="st-error" role="alert"></span>
+  </footer>
+</div>
+
+<div class="veil" id="palette" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-label="Commands">
+    <input id="palette-input" placeholder="Type a command" autocomplete="off" spellcheck="false"
+           role="combobox" aria-expanded="true" aria-controls="palette-list">
+    <div class="list" id="palette-list" role="listbox" aria-label="Commands"></div>
+  </div>
+</div>
+<div class="veil" id="keys" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-label="Shortcuts">
+    <div class="bar"><strong class="grow">Shortcuts</strong><span class="ui-kbd">Esc</span></div>
+    <div class="list" id="keys-list"></div>
+  </div>
+</div>
+
+<script>
+"use strict";
+var MAC = /Mac|iPhone|iPad/.test(navigator.platform);
+var $ = function (id) { return document.getElementById(id); };
+
+function el(tag, attrs) {
+  var node = document.createElement(tag);
+  for (var key in (attrs || {})) {
+    if (key === "text") node.textContent = attrs[key];
+    else if (key === "class") node.className = attrs[key];
+    else node.setAttribute(key, attrs[key]);
+  }
+  for (var i = 2; i < arguments.length; i++) if (arguments[i]) node.appendChild(arguments[i]);
+  return node;
+}
+function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+function showKeys(keys) { return keys.replace("Mod", MAC ? "Cmd" : "Ctrl"); }
+function store(key, value) {
+  try {
+    if (value === undefined) return localStorage.getItem(key);
+    localStorage.setItem(key, value);
+  } catch (e) {}
+  return null;
+}
+
+/* ── state ─────────────────────────────────────────────────────────── */
+var state = { view: "inbox", selected: "", topics: [], actions: [], openPath: "", lastPaste: null, undoTimer: 0,
+              recentTimer: 0, running: "" };
+
+function fail(message) { $("st-error").textContent = message || ""; }
+
+function api(path, body) {
+  var options = body === undefined ? {} : {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  return fetch(path, options).then(function (response) {
+    return response.json().then(function (data) {
+      if (!response.ok) throw new Error(data.error || ("request failed: " + response.status));
+      return data;
+    });
+  });
+}
+
+/* ── lists: arrow keys, Home, End, Enter ───────────────────────────── */
+function fillList(box, rows, render, onPick, selectedKey, emptyText) {
+  clear(box);
+  box._rows = rows; box._pick = onPick;
+  if (!rows.length) { box.appendChild(el("div", { "class": "empty", text: emptyText })); return; }
+  rows.forEach(function (row, i) {
+    var option = render(row);
+    option.setAttribute("role", "option");
+    option.id = box.id + "-" + i;
+    option.classList.add("opt");
+    option.setAttribute("aria-selected", String(row.key === selectedKey));
+    option.addEventListener("click", function () { setActive(box, i); if (onPick) onPick(row); });
+    box.appendChild(option);
+  });
+  var start = rows.findIndex(function (row) { return row.key === selectedKey; });
+  setActive(box, start < 0 ? 0 : start, true);
+}
+function setActive(box, index, quiet) {
+  var options = box.querySelectorAll(".opt");
+  if (!options.length) return;
+  index = Math.max(0, Math.min(options.length - 1, index));
+  options.forEach(function (o, i) { o.classList.toggle("active", i === index); });
+  box._active = index;
+  box.setAttribute("aria-activedescendant", options[index].id);
+  if (!quiet) options[index].scrollIntoView({ block: "nearest" });
+}
+function listKey(event) {
+  var box = event.currentTarget, rows = box._rows || [];
+  if (!rows.length) return;
+  var i = box._active || 0;
+  if (event.key === "ArrowDown") setActive(box, i + 1);
+  else if (event.key === "ArrowUp") setActive(box, i - 1);
+  else if (event.key === "Home") setActive(box, 0);
+  else if (event.key === "End") setActive(box, rows.length - 1);
+  else if (event.key === "Enter" && box._pick) box._pick(rows[box._active || 0]);
+  else return;
+  event.preventDefault();
+}
+["recent", "topics", "topic-docs", "actions"].forEach(function (id) { $(id).addEventListener("keydown", listKey); });
+
+/* ── the address bar holds the view and the selection ──────────────── */
+function go(view, selected) {
+  var hash = "#/" + view + (selected ? "/" + encodeURIComponent(selected) : "");
+  if (location.hash === hash) route(); else location.hash = hash;
+}
+function route() {
+  var parts = location.hash.replace(/^#\/?/, "").split("/");
+  var view = ["inbox", "topics", "actions"].indexOf(parts[0]) >= 0 ? parts[0] : "inbox";
+  var selected = "";
+  try { selected = decodeURIComponent(parts.slice(1).join("/")); } catch (e) {}
+  state.view = view; state.selected = selected; state.openPath = "";
+  ["inbox", "topics", "actions"].forEach(function (name) { $("view-" + name).hidden = name !== view; });
+  document.querySelectorAll(".nav a").forEach(function (a) {
+    if (a.dataset.view === view) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+  });
+  document.title = "Wiki · " + view + (selected ? " · " + selected : "");
+  clearInterval(state.recentTimer);
+  if (view === "inbox") { loadRecent(); state.recentTimer = setInterval(loadRecent, 5000); }
+  if (view === "topics") loadTopics();
+  if (view === "actions") loadActions();
+}
+window.addEventListener("hashchange", route);
+
+/* ── inbox ─────────────────────────────────────────────────────────── */
+function tagFor(status) {
+  var kind = status === "failed" ? "bad" : (status === "filed" || status === "done") ? "ok" : "wait";
+  return el("span", { "class": "tag " + kind, text: status });
+}
+function loadRecent() {
+  return api("/api/recent").then(function (rows) {
+    rows.forEach(function (row) { row.key = row.key; });
+    fillList($("recent"), rows, function (row) {
+      var detail = row.status === "filed" ? "→ " + row.detail : row.detail;
+      return el("div", {}, tagFor(row.status), el("span", { "class": "name", text: row.title }),
+                el("span", { "class": "rest", text: detail, title: detail }));
+    }, function (row) {
+      if (row.status === "filed") go("topics", row.detail);
+      if (row.status === "done") { go("actions", row.title); showPage(row.detail, "action"); }
+    }, "", "Nothing yet. Paste text above and send it.");
+    fail("");
+  }).catch(function (error) { fail(error.message); });
+}
+function sendPaste() {
+  var box = $("paste-text"), text = box.value;
+  if (!text.trim()) { $("paste-note").textContent = "The text box is empty."; box.focus(); return; }
+  var body = { text: text, title: $("paste-title").value, source: $("paste-source").value, topic: $("paste-topic").value };
+  box.value = ""; $("paste-title").value = ""; $("paste-source").value = ""; $("paste-topic").value = "";
+  state.lastPaste = body;
+  var note = $("paste-note");
+  clear(note);
+  note.appendChild(el("span", { text: "Saved to the inbox; filing runs in the background. " }));
+  var undo = el("button", { "class": "btn", type: "button" }, el("span", { text: "Put the text back" }),
+                el("span", { "class": "ui-kbd", text: showKeys("Mod+Z") }));
+  undo.addEventListener("click", undoPaste);
+  note.appendChild(undo);
+  clearTimeout(state.undoTimer);
+  state.undoTimer = setTimeout(function () { state.lastPaste = null; clear(note); }, 10000);
+  api("/api/paste", body).then(loadRecent).catch(function (error) {
+    fail(error.message); undoPaste(); $("paste-note").textContent = "Not saved: " + error.message;
+  });
+}
+function undoPaste() {
+  var last = state.lastPaste;
+  if (!last) return;
+  $("paste-text").value = last.text; $("paste-title").value = last.title;
+  $("paste-source").value = last.source; $("paste-topic").value = last.topic;
+  state.lastPaste = null; clearTimeout(state.undoTimer);
+  $("paste-note").textContent = "Text is back in the box. The saved inbox file stays; delete it in the vault if unwanted.";
+  $("paste-text").focus();
+}
+$("paste-form").addEventListener("submit", function (event) { event.preventDefault(); sendPaste(); });
+
+/* ── topics ────────────────────────────────────────────────────────── */
+function loadTopics() {
+  return api("/api/topics").then(function (rows) {
+    state.topics = rows;
+    rows.forEach(function (row) { row.key = row.name; });
+    fillList($("topics"), rows, function (row) {
+      return el("div", { title: row.line }, el("span", { "class": "name", text: row.name }),
+                el("span", { "class": "rest", text: row.line }), el("span", { "class": "tag", text: String(row.items) }));
+    }, function (row) { go("topics", row.name); }, state.selected, "No topics yet. Paste something in the Inbox.");
+    if (state.selected) return loadTopic(state.selected);
+    $("topic-name").textContent = "No topic selected"; $("topic-text").textContent = "";
+    clear($("topic-docs")); $("topic-open").hidden = true;
+    fail("");
+  }).catch(function (error) { fail(error.message); });
+}
+function loadTopic(name) {
+  return api("/api/topic?name=" + encodeURIComponent(name)).then(function (topic) {
+    $("topic-name").textContent = topic.name;
+    $("topic-text").textContent = topic.text || "This topic has no page yet.";
+    setOpen("topic-open", topic.text ? topic.path : "");
+    topic.docs.forEach(function (doc) { doc.key = doc.doc; });
+    fillList($("topic-docs"), topic.docs, function (doc) {
+      return el("div", { title: doc.summary }, el("span", { "class": "name", text: doc.doc }),
+                el("span", { "class": "rest", text: doc.summary }));
+    }, null, "", "No items in this topic.");
+    fail("");
+  }).catch(function (error) { fail(error.message); });
+}
+function setOpen(id, path) {
+  var link = $(id);
+  state.openPath = path || "";
+  link.hidden = !path;
+  if (path) link.setAttribute("href", "obsidian://open?path=" + encodeURIComponent(path));
+}
+function showPage(path, where) {
+  return api("/api/page?path=" + encodeURIComponent(path)).then(function (page) {
+    $(where + "-text").textContent = page.text;
+    setOpen(where + "-open", page.path);
+  }).catch(function (error) { fail(error.message); });
+}
+
+/* ── actions ───────────────────────────────────────────────────────── */
+function currentAction() {
+  return state.actions.filter(function (a) { return a.name === state.selected; })[0] || null;
+}
+function loadActions() {
+  return api("/api/actions").then(function (rows) {
+    state.actions = rows;
+    rows.forEach(function (row) { row.key = row.name; });
+    fillList($("actions"), rows, function (row) {
+      return el("div", { title: row.goal }, el("span", { "class": "name", text: row.name }),
+                el("span", { "class": "rest", text: row.goal }));
+    }, function (row) { go("actions", row.name); }, state.selected, "No actions in wiki.toml yet.");
+    var action = currentAction(), params = $("action-params");
+    clear(params);
+    $("action-name").textContent = action ? action.name : "No action selected";
+    $("action-goal").textContent = action ? (action.role ? "As " + action.role + ": " : "") + action.goal : "";
+    $("btn-run").disabled = !action || !!state.running;
+    if (!state.running) { $("action-note").textContent = ""; }
+    (action ? action.params : []).forEach(function (name) {
+      var input = el("input", { id: "param-" + name, "data-param": name });
+      params.appendChild(el("div", { "class": "field" }, el("label", { "for": "param-" + name, text: name }), input));
+    });
+    fail("");
+  }).catch(function (error) { fail(error.message); });
+}
+function runAction() {
+  var action = currentAction();
+  if (!action || state.running) return;
+  var params = {}, missing = null;
+  document.querySelectorAll("#action-params input").forEach(function (input) {
+    params[input.dataset.param] = input.value;
+    if (!input.value.trim() && !missing) missing = input;
+  });
+  if (missing) { $("action-note").textContent = "Fill in: " + missing.dataset.param; missing.focus(); return; }
+  $("action-note").textContent = "Running… a model call can take a minute or more.";
+  $("btn-run").disabled = true;
+  api("/api/run", { name: action.name, params: params }).then(function (started) {
+    state.running = started.key;
+    waitForRun(started.key);
+  }).catch(function (error) { $("action-note").textContent = "Not started: " + error.message; $("btn-run").disabled = false; });
+}
+function waitForRun(key) {
+  api("/api/recent").then(function (rows) {
+    var row = rows.filter(function (r) { return r.key === key; })[0];
+    if (row && row.status === "running") { setTimeout(function () { waitForRun(key); }, 1000); return; }
+    state.running = ""; $("btn-run").disabled = !currentAction();
+    if (!row) { $("action-note").textContent = "The run is no longer listed."; return; }
+    if (row.status === "failed") { $("action-note").textContent = "Failed: " + row.detail; return; }
+    $("action-note").textContent = "Page written: " + row.detail;
+    showPage(row.detail, "action");
+  }).catch(function (error) { state.running = ""; $("btn-run").disabled = false; fail(error.message); });
+}
+$("btn-run").addEventListener("click", runAction);
+
+/* ── status bar, theme ─────────────────────────────────────────────── */
+function loadStatus() {
+  return api("/api/status").then(function (s) {
+    $("vault").textContent = s.vault;
+    $("st-counts").textContent = s.topics + " topics · " + s.items + " items · " + s.pending + " waiting";
+    $("st-sync").textContent = s.last_sync ? "last sync " + s.last_sync.replace("T", " ") : "not synced yet";
+  }).catch(function (error) { fail(error.message); });
+}
+function refresh() { loadStatus(); route(); }
+function setTheme(dark) {
+  if (dark) document.documentElement.setAttribute("data-theme", "dark");
+  else document.documentElement.removeAttribute("data-theme");
+  $("theme-name").textContent = dark ? "Light" : "Dark";
+}
+function switchTheme() {
+  var dark = document.documentElement.getAttribute("data-theme") !== "dark";
+  setTheme(dark); store("ui-theme", dark ? "dark" : "light");
+}
+setTheme(document.documentElement.getAttribute("data-theme") === "dark");
+$("btn-theme").addEventListener("click", switchTheme);
+
+/* ── one command list feeds the hotkeys, the palette and the sheet ─── */
+var COMMANDS = [
+  { id: "go-inbox", title: "Go to Inbox", keys: "Alt+1", run: function () { go("inbox"); } },
+  { id: "go-topics", title: "Go to Topics", keys: "Alt+2", run: function () { go("topics"); } },
+  { id: "go-actions", title: "Go to Actions", keys: "Alt+3", run: function () { go("actions"); } },
+  { id: "new-paste", title: "Paste: put the cursor in the text box", keys: "n",
+    run: function () { go("inbox"); $("paste-text").focus(); } },
+  { id: "send-paste", title: "Paste: send the text", keys: "Mod+Enter", when: "inbox", run: sendPaste },
+  { id: "undo-paste", title: "Paste: put the last sent text back", keys: "Mod+Z", when: "inbox",
+    ready: function () { return !!state.lastPaste && !$("paste-text").value; }, run: undoPaste },
+  { id: "run-action", title: "Actions: run the selected action", keys: "Mod+Enter", when: "actions", run: runAction },
+  { id: "open-obsidian", title: "Open the shown page in Obsidian", keys: "o",
+    run: function () { if (state.openPath) location.href = "obsidian://open?path=" + encodeURIComponent(state.openPath); } },
+  { id: "refresh", title: "Refresh", keys: "r", run: refresh },
+  { id: "theme", title: "Switch between light and dark", keys: "t", run: switchTheme },
+  { id: "palette", title: "Show the command palette", keys: "Mod+K", run: openPalette },
+  { id: "keys", title: "Show the shortcuts", keys: "?", run: openKeys },
+  { id: "next-region", title: "Move the keyboard to the next region", keys: "F6", run: function () { cycleRegion(1); } },
+  { id: "prev-region", title: "Move the keyboard to the previous region", keys: "Shift+F6",
+    run: function () { cycleRegion(-1); } }
+];
+function usable(command) {
+  return (!command.when || command.when === state.view) && (!command.ready || command.ready());
+}
+function runCommand(command) {
+  var used = JSON.parse(store("wiki-commands") || "[]").filter(function (id) { return id !== command.id; });
+  used.unshift(command.id);
+  store("wiki-commands", JSON.stringify(used.slice(0, 20)));
+  command.run();
+}
+function keysOf(event) {
+  var key = event.key.length === 1 ? event.key.toUpperCase() : event.key;
+  if (event.altKey && /^Digit\d$/.test(event.code)) key = event.code.slice(5);
+  var parts = [];
+  if (event.metaKey || event.ctrlKey) parts.push("Mod");
+  if (event.altKey) parts.push("Alt");
+  if (event.shiftKey && (key.length > 1 || parts.length)) parts.push("Shift");
+  parts.push(key);
+  return parts.join("+");
+}
+function typing(target) {
+  return target && (target.tagName === "TEXTAREA" || (target.tagName === "INPUT") || target.isContentEditable);
+}
+document.addEventListener("keydown", function (event) {
+  if (event.key === "Escape") { if (closeOverlays()) event.preventDefault(); return; }
+  if (!$("palette").hidden) { paletteKey(event); return; }
+  if (!$("keys").hidden) return;
+  var pressed = keysOf(event), plain = pressed.indexOf("+") < 0 && pressed.length === 1;
+  if (plain && typing(event.target)) return;
+  for (var i = 0; i < COMMANDS.length; i++) {
+    var command = COMMANDS[i], want = command.keys.length === 1 ? command.keys.toUpperCase() : command.keys;
+    if (want === pressed && usable(command)) { event.preventDefault(); runCommand(command); return; }
+  }
+});
+function cycleRegion(step) {
+  var regions = Array.prototype.slice.call(document.querySelectorAll("[data-ui-region]"));
+  var at = regions.findIndex(function (r) { return r.contains(document.activeElement); });
+  regions[(at + step + regions.length) % regions.length].focus();
+}
+
+/* ── palette and shortcut sheet ────────────────────────────────────── */
+var lastFocus = null;
+function paletteRows(filter) {
+  var used = JSON.parse(store("wiki-commands") || "[]");
+  var words = filter.toLowerCase().split(/\s+/).filter(Boolean);
+  return COMMANDS.filter(usable).filter(function (c) {
+    return c.id !== "palette" && words.every(function (w) { return c.title.toLowerCase().indexOf(w) >= 0; });
+  }).map(function (c, i) {
+    var rank = used.indexOf(c.id);
+    return { key: c.id, command: c, order: rank < 0 ? 100 + i : rank };
+  }).sort(function (a, b) { return a.order - b.order; });
+}
+function commandRow(row) {
+  var keys = el("span", { "class": "keys" }, el("span", { "class": "ui-kbd", text: showKeys(row.command.keys) }));
+  return el("div", {}, el("span", { text: row.command.title }), keys);
+}
+function drawPalette() {
+  fillList($("palette-list"), paletteRows($("palette-input").value), commandRow, function (row) {
+    closeOverlays(); runCommand(row.command);
+  }, "", "No command matches.");
+}
+function openPalette() {
+  lastFocus = document.activeElement;
+  $("palette").hidden = false; $("palette-input").value = ""; drawPalette(); $("palette-input").focus();
+}
+function paletteKey(event) {
+  var box = $("palette-list");
+  if (["ArrowDown", "ArrowUp", "Home", "End", "Enter"].indexOf(event.key) >= 0 && (event.key.indexOf("Arrow") === 0 || event.key === "Enter")) {
+    listKey({ key: event.key, currentTarget: box, preventDefault: function () { event.preventDefault(); } });
+  }
+}
+$("palette-input").addEventListener("input", drawPalette);
+function openKeys() {
+  lastFocus = document.activeElement;
+  var rows = COMMANDS.map(function (c) { return { key: c.id, command: c }; });
+  fillList($("keys-list"), rows, commandRow, null, "", "");
+  $("keys").hidden = false; $("keys-list").setAttribute("tabindex", "0"); $("keys-list").focus();
+}
+function closeOverlays() {
+  var open = !$("palette").hidden || !$("keys").hidden;
+  $("palette").hidden = true; $("keys").hidden = true;
+  if (open && lastFocus && lastFocus.focus) lastFocus.focus();
+  return open;
+}
+["palette", "keys"].forEach(function (id) {
+  $(id).addEventListener("mousedown", function (event) { if (event.target === $(id)) closeOverlays(); });
+});
+$("btn-palette").addEventListener("click", openPalette);
+$("btn-keys").addEventListener("click", openKeys);
+document.querySelectorAll("[data-keys]").forEach(function (node) { node.textContent = showKeys(node.dataset.keys); });
+
+/* ── start: the frame is already on screen; data fills in ──────────── */
+route();
+loadStatus();
+setInterval(loadStatus, 15000);
+</script>
+</body>
+</html>
+"""
