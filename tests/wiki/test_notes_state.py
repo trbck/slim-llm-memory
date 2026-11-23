@@ -25,7 +25,8 @@ def test_join_flattens_newlines_in_values():
 
 @pytest.mark.parametrize("raw,want", [
     ("Features / Checkout Flow", "features/checkout-flow"), ("../../etc/passwd", "etc/passwd"),
-    ("/abs/path/deep/er", "abs/path"), ("", ""), ("///", ""), ("x" * 300, "x" * 40), ("Ünïcode!", "ncode")])
+    ("/abs/path/deep/er", "abs/path"), ("", ""), ("///", ""), ("x" * 300, "x" * 40), ("Ünïcode!", "ncode"),
+    ("a--b/c---d", "a-b/c-d")])
 def test_clean_topic(raw, want):
     assert notes.clean_topic(raw) == want
 

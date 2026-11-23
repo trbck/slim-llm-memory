@@ -45,7 +45,8 @@ def clean_topic(name: str) -> str:
     """A model- or user-given topic name made safe: at most ``group/topic``, lowercase, no path tricks."""
     parts = []
     for raw in str(name).strip().split("/"):
-        part = re.sub(r"[^a-z0-9_-]", "", raw.strip().lower().replace(" ", "-")).lstrip(".-_")[:TOPIC_PART_MAX]
+        part = re.sub(r"-{2,}", "-", re.sub(r"[^a-z0-9_-]", "", raw.strip().lower().replace(" ", "-")))
+        part = part.strip("-_")[:TOPIC_PART_MAX].strip("-_")       # "--" is the group separator in file names
         if part:
             parts.append(part)
     return "/".join(parts[:2])
