@@ -30,6 +30,8 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--model", default=None)
     command = add("serve", "local page for pasting, reading topics and running actions")
     command.add_argument("--port", type=int, default=8765)
+    command = add("mcp", "serve the wiki as MCP tools over stdio")
+    command.add_argument("--read-only", action="store_true", help="search and read only; no paste, sync or run")
     command = add("move", "put one item into a topic and pin it there")
     command.add_argument("doc")
     command.add_argument("topic")
@@ -70,6 +72,10 @@ def _run(args: argparse.Namespace, extra: list[str]) -> int:
             web.serve(cfg, args.port)
         except OSError as exc:
             raise WikiError(f"cannot listen on port {args.port}: {exc}") from None
+        return 0
+    if args.command == "mcp":
+        from . import mcp as wiki_mcp
+        wiki_mcp.build_server(cfg, read_only=args.read_only).run("stdio")
         return 0
     if args.command == "move":
         print(json.dumps({"doc": args.doc, "topic": sync.move(cfg, args.doc, args.topic)}))
