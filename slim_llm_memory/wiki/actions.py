@@ -1,0 +1,147 @@
+"""Actions: a role and a goal, answered from the wiki, written as a cited page into the vault."""
+from __future__ import annotations
+
+import fnmatch
+import re
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any
+
+from ..llm import validate_citations
+from . import WikiError, llms, notes, organize, pages
+from .config import Action, Config
+from .state import State, WikiLock
+
+ADHOC = "adhoc"
+MAX_WORDS = 4000
+LOCK_WAIT = 60.0
+
+ACT_PROMPT = """Goal: {goal}
+
+Work only from the numbered sources below.
+- Cite every claim with its source number in square brackets, like [2].
+- When the sources do not cover something the goal needs, say so plainly. Do not invent.
+- Write Markdown. Start with the result, not with an introduction.
+
+Sources:
+{sources}"""
+
+
+class _Params(dict):
+    def __init__(self, values: dict[str, str], action: str) -> None:
+        super().__init__(values)
+        self.action = action
+
+    def __missing__(self, key: str) -> str:
+        raise WikiError(f"action '{self.action}' needs --{key}")
+
+
+def params_of(goal: str) -> list[str]:
+    out: list[str] = []
+    for name in re.findall(r"\{([A-Za-z_][A-Za-z0-9_]*)\}", goal):
+        if name not in out:
+            out.append(name)
+    return out
+
+
+def list_actions(cfg: Config) -> list[dict[str, Any]]:
+    return [{"name": a.name, "goal": a.goal, "role": a.role, "params": params_of(a.goal)}
+            for a in cfg.actions.values()]
+
+
+def scope_topics(state: State, scope: tuple[str, ...]) -> list[str]:
+    """Topics that hold items and match one of the globs; every such topic when there are no globs."""
+    names = sorted({rec["topic"] for rec in state.items.values() if rec.get("topic")})
+    if not scope:
+        return names
+    return [n for n in names if any(fnmatch.fnmatchcase(n, pattern) for pattern in scope)]
+
+
+def _topic_summary(cfg: Config, topic: str) -> str:
+    """The Summary and Key points of a topic page, without headings and without the sources list."""
+    try:
+        text = pages.page_path(cfg, topic).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return ""
+    start, end = text.find(pages.BEGIN), text.rfind(pages.END)
+    if start < 0 or end < start:
+        return ""
+    kept, on = [], False
+    for line in text[start:end].splitlines():
+        if line.startswith("## "):
+            on = line.strip() in ("## Summary", "## Key points")
+        elif on and line.strip():
+            kept.append(line.strip())
+    return " ".join(kept)
+
+
+def run(cfg: Config, name: "str | None" = None, *, params: "dict[str, str] | None" = None,
+        goal: "str | None" = None, role: "str | None" = None, scope: tuple[str, ...] = (),
+        model: "str | None" = None) -> Path:
+    """Run a configured action (``name``) or an ad hoc one (``goal``) and return the page it wrote."""
+    params = dict(params or {})
+    if name is not None:
+        action = cfg.actions.get(name)
+        if action is None:
+            raise WikiError(f"no such action: {name} (known: {', '.join(sorted(cfg.actions)) or 'none'})")
+        try:
+            filled = action.goal.format_map(_Params(params, name))
+        except (ValueError, IndexError):
+            raise WikiError(f"action '{name}': the goal has a malformed {{placeholder}}") from None
+        action = Action(name, filled, role or action.role, tuple(scope) or action.scope, action.k,
+                        model or action.model)
+        used = [params[p] for p in params_of(cfg.actions[name].goal)]
+    else:
+        if not goal or not goal.strip():
+            raise WikiError("give an action name or a --goal")
+        action = Action(ADHOC, goal.strip(), role, tuple(scope), 8, model)
+        used = []
+    spec = action.model or cfg.models["act"]
+
+    cfg.ensure_dirs()
+    with WikiLock(cfg.index_dir, "run", wait=LOCK_WAIT):
+        state = State.load(cfg.index_dir)
+        topics = scope_topics(state, action.scope)
+        if not topics:
+            known = ", ".join(scope_topics(state, ())) or "none yet; run `slim-memory wiki sync` first"
+            raise WikiError(f"no topic matches {list(action.scope) or 'this wiki'} (topics: {known})")
+
+        sources: list[tuple[str, str, str]] = []            # (label in the prompt, text, link on the page)
+        for topic in topics:
+            summary = _topic_summary(cfg, topic)
+            if summary:
+                sources.append((f"topic summary: {topic}", summary,
+                                f"[[{cfg.folder}/topics/{notes.topic_file(topic)}]]"))
+        lib = organize.open_library(cfg)
+        try:
+            result = lib.ask(action.goal, action.k, topics=[notes.topic_file(t) for t in topics], route=False,
+                             min_score=cfg.min_score, max_words=MAX_WORDS)
+            for hit in result.hits:
+                doc = hit.meta.get("doc", "")
+                sources.append((doc, " ".join(hit.text.split()),
+                                pages.link(cfg, doc, state.items.get(doc, {}).get("source", ""))))
+        finally:
+            lib.close()
+        if not result.hits:
+            raise WikiError(f"nothing found for this goal in: {', '.join(topics)}")
+
+    listing = "\n\n".join(f"[{n}] {label}\n{text}" for n, (label, text, _) in enumerate(sources, 1))
+    prompt = ACT_PROMPT.format(goal=action.goal, sources=listing)
+    system = f"You are acting as {action.role}." if action.role else None
+    answer, cited = "", []
+    for _ in range(2):                                       # the model call runs outside the lock: it can take minutes
+        answer, cited = validate_citations(llms.complete(spec, prompt, system=system, backends=cfg.backends),
+                                           len(sources))
+        if cited:
+            break
+    if not cited:
+        raise WikiError("the model cited no sources; no page written")
+
+    suffix = f"-{notes.slug('-'.join(used))}" if used else ""
+    path = cfg.actions_dir / f"{date.today()}-{notes.slug(action.name)}{suffix}.md"
+    front = {"generated": "true", "action": action.name, "role": action.role or "", "goal": action.goal,
+             "model": spec, "date": datetime.now().isoformat(timespec="seconds")}
+    listed = "\n".join(f"{n}. {link}" for n, (_, _, link) in enumerate(sources, 1))
+    old = path.read_text(encoding="utf-8") if path.is_file() else None
+    notes.write(cfg, path, pages.merge_generated(old, front, f"# {action.goal}\n\n{answer}\n\n## Sources\n{listed}"))
+    return path

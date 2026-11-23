@@ -22,6 +22,12 @@ def _parser() -> argparse.ArgumentParser:
     command = add("sync", "file new material, summarise, rewrite the pages that changed")
     command.add_argument("--dry-run", action="store_true", help="only count what would be done and the model calls")
     command.add_argument("--limit", type=int, default=None, help="file at most N new items in this run")
+    command = add("run", "run an action and write its page; extra --name value pairs fill {name} in the goal")
+    command.add_argument("action", nargs="?", default=None)
+    command.add_argument("--goal", default=None, help="an ad hoc goal instead of a configured action")
+    command.add_argument("--role", default=None)
+    command.add_argument("--scope", action="append", default=[], help="topic glob; repeat for more")
+    command.add_argument("--model", default=None)
     command = add("move", "put one item into a topic and pin it there")
     command.add_argument("doc")
     command.add_argument("topic")
@@ -44,6 +50,18 @@ def _run(args: argparse.Namespace, extra: list[str]) -> int:
         report = sync.plan(cfg) if args.dry_run else sync.sync(cfg, limit=args.limit)
         print(json.dumps(report.to_dict()))
         return 0
+    if args.command == "run":
+        from . import actions
+        params, rest = {}, list(extra)
+        while rest:
+            key = rest.pop(0)
+            if not key.startswith("--") or not rest:
+                raise WikiError(f"cannot read {key!r}; action parameters are given as --name value")
+            params[key[2:].replace("-", "_")] = rest.pop(0)
+        extra.clear()
+        print(actions.run(cfg, args.action, params=params, goal=args.goal, role=args.role,
+                          scope=tuple(args.scope), model=args.model))
+        return 0
     if args.command == "move":
         print(json.dumps({"doc": args.doc, "topic": sync.move(cfg, args.doc, args.topic)}))
         return 0
@@ -56,7 +74,10 @@ def _run(args: argparse.Namespace, extra: list[str]) -> int:
 def main(argv: list[str]) -> int:
     args, extra = _parser().parse_known_args(argv)
     try:
-        return _run(args, extra)
+        code = _run(args, extra)
+        if extra:
+            raise WikiError(f"unknown arguments: {' '.join(extra)}")
+        return code
     except WikiError as exc:
         print(str(exc), file=sys.stderr)
         from .llms import LLMError
