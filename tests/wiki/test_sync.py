@@ -170,3 +170,23 @@ def test_sync_while_locked_reports_holder(vault, cfg, monkeypatch):
     with WikiLock(cfg.index_dir, "serve"):
         with pytest.raises(WikiError, match="serve"):
             sync.sync(cfg)
+
+
+def test_mistyped_flag_runs_nothing(vault, fake_llm, capsys):
+    (vault / "a.md").write_text("text")
+    assert wiki_cli.main(["sync", "--dryrun", "--vault", str(vault)]) == 2
+    assert "--dryrun" in capsys.readouterr().err and fake_llm.calls == []
+    assert not (vault / "_wiki" / ".index" / "state.json").exists()
+
+
+def test_embedder_down_is_one_line_not_a_traceback(vault, fake_llm, capsys, monkeypatch):
+    from slim_llm_memory.embed import EmbedderError
+    from slim_llm_memory.wiki import organize
+
+    def down(cfg):
+        raise EmbedderError("cannot reach Ollama at http://localhost:11434")
+    monkeypatch.setattr(organize, "open_library", down)
+    (vault / "a.md").write_text("text")
+    assert wiki_cli.main(["sync", "--vault", str(vault)]) == 2
+    err = capsys.readouterr().err
+    assert "Ollama" in err and "Traceback" not in err

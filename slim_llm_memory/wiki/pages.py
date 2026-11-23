@@ -15,6 +15,7 @@ from .state import State
 
 BEGIN = "<!-- wiki:begin -->"
 END = "<!-- wiki:end -->"
+OWN_KEYS = frozenset({"generated", "topic", "updated", "items", "topics", "action", "role", "goal", "model", "date"})
 ITEM_WORDS = 1500
 TOPIC_WORDS = 3000
 GROUP = 20
@@ -59,15 +60,29 @@ def user_parts(old: "str | None") -> tuple[str, str]:
     if not old:
         return "", ""
     body = notes.split(old)[1]
-    start, end = body.find(BEGIN), body.rfind(END)
-    if start >= 0 and end > start:
+    start = body.find(BEGIN)
+    end = body.find(END, start + len(BEGIN)) if start >= 0 else -1     # the first end marker: the user may quote one
+    if end > start >= 0:
         return body[:start], body[end + len(END):]
     return "", (f"\n\n## Earlier text\n{body.strip()}\n" if body.strip() else "")
 
 
+def user_front(old: "str | None") -> dict[str, str]:
+    """Frontmatter keys the user added to a generated page (tags, aliases, ...)."""
+    if not old:
+        return {}
+    return {k: v for k, v in notes.split(old)[0].items() if k not in OWN_KEYS}
+
+
+def has_user_text(old: "str | None") -> bool:
+    return bool(old) and (any(part.strip() for part in user_parts(old)) or bool(user_front(old)))
+
+
 def merge_generated(old: "str | None", front: dict[str, str], generated: str) -> str:
     before, after = user_parts(old)
-    return notes.join(front, f"{before}{BEGIN}\n{generated.strip()}\n{END}{after or chr(10)}")
+    generated = generated.replace(BEGIN, "").replace(END, "").strip()   # a model must not be able to end the block
+    return notes.join({**front, **{k: v for k, v in user_front(old).items() if k not in front}},
+                      f"{before}{BEGIN}\n{generated}\n{END}{after or chr(10)}")
 
 
 def _read(path: Path) -> "str | None":
@@ -148,7 +163,7 @@ def write_topic(cfg: Config, state: State, topic: str) -> bool:
     docs = state.docs_in(topic)
     if not docs:
         old = _read(path)
-        if old is not None and not any(part.strip() for part in user_parts(old)):
+        if old is not None and not has_user_text(old):
             path.unlink()                                  # nothing of the user's in it
         if topic not in cfg.topics:
             state.topics.pop(topic, None)

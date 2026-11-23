@@ -183,3 +183,52 @@ def test_page_follows_kit_patterns(srv):
         assert marker in html
     assert "innerHTML" not in html and "transition" not in html and "animation" not in html
     assert "http://" not in html and "https://" not in html          # no external requests
+
+
+def _raw(url, payload: bytes) -> bytes:
+    import socket
+    host, port = url.replace("http://", "").split(":")
+    with socket.create_connection((host, int(port)), timeout=5) as s:
+        s.sendall(payload)
+        s.settimeout(2)
+        chunks = []
+        try:
+            while True:
+                data = s.recv(65536)
+                if not data:
+                    break
+                chunks.append(data)
+        except OSError:
+            pass
+    return b"".join(chunks)
+
+
+def _smuggle(url, outer_headers: str) -> bytes:
+    """An outer request that must be refused, whose body is a complete, well-formed paste request."""
+    hostport = url.replace("http://", "")
+    inner_body = b'{"text": "smuggled in", "title": "smuggled"}'
+    inner = (f"POST /api/paste HTTP/1.1\r\nHost: {hostport}\r\nContent-Type: application/json\r\n"
+             f"Content-Length: {len(inner_body)}\r\n\r\n").encode() + inner_body
+    outer = (f"POST /api/paste HTTP/1.1\r\n{outer_headers}Content-Length: {len(inner)}\r\n\r\n").encode()
+    return _raw(url, outer + inner)
+
+
+@pytest.mark.parametrize("headers", [
+    "Host: {hp}\r\nOrigin: http://evil.example\r\nContent-Type: text/plain\r\n",     # another site, no preflight
+    "Host: evil.example\r\nContent-Type: application/json\r\n",                       # DNS rebinding
+    "Host: {hp}\r\nContent-Type: text/plain\r\n",                                     # wrong type
+])
+def test_refused_request_body_is_never_run_as_a_second_request(srv, headers):
+    url, cfg = srv
+    answer = _smuggle(url, headers.format(hp=url.replace("http://", "")))
+    assert answer.count(b"HTTP/1.") == 1 and b" 200 " not in answer
+    time.sleep(0.3)
+    assert not cfg.inbox_dir.exists() or list(cfg.inbox_dir.iterdir()) == []
+
+
+def test_negative_content_length_is_refused(srv):
+    url, cfg = srv
+    hostport = url.replace("http://", "")
+    answer = _raw(url, f"POST /api/paste HTTP/1.1\r\nHost: {hostport}\r\nContent-Type: application/json\r\n"
+                       f"Content-Length: -1\r\n\r\n".encode())
+    assert b" 400 " in answer.split(b"\r\n")[0]

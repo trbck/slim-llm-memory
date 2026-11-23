@@ -148,6 +148,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", CSP)
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
 
@@ -188,7 +190,13 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._json(200, self.server.page(query.get("path", "")))
             raise _Refused(404, "no such route")
         except _Refused as exc:
-            self._json(exc.status, {"error": str(exc)})
+            self._refuse(exc)
+
+    def _refuse(self, exc: _Refused) -> None:
+        """Answer a refusal and end the connection: whatever the sender put after the headers was never
+        read, and on a kept-alive connection it would be parsed as a second request of its own."""
+        self.close_connection = True
+        self._json(exc.status, {"error": str(exc)})
 
     def do_POST(self) -> None:
         try:
@@ -202,8 +210,9 @@ class _Handler(BaseHTTPRequestHandler):
                 length = int(self.headers.get("Content-Length", ""))
             except ValueError:
                 raise _Refused(400, "missing Content-Length") from None
+            if length < 0:
+                raise _Refused(400, "bad Content-Length")
             if length > MAX_BODY:
-                self.close_connection = True               # the unread body would be parsed as the next request
                 raise _Refused(413, "more than 5 MB; split the text")
             try:
                 body = json.loads(self.rfile.read(length).decode("utf-8"))
@@ -218,7 +227,7 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._json(200, self.server.run(body))
             raise _Refused(404, "no such route")
         except _Refused as exc:
-            self._json(exc.status, {"error": str(exc)})
+            self._refuse(exc)
 
 
 def make_server(cfg: Config, port: int = 8765, *, start_worker: bool = True) -> WikiServer:

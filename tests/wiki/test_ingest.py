@@ -116,3 +116,24 @@ def test_paste_frontmatter(vault):
 def test_blank_paste_rejected(vault):
     with pytest.raises(WikiError, match="nothing to save"):
         ingest.save_paste(config.load(vault), " \n ")
+
+
+def test_concurrent_pastes_with_one_title_all_survive(vault):
+    import threading
+    cfg = config.load(vault)
+    paths, errors = [], []
+
+    def paste(n):
+        try:
+            paths.append(ingest.save_paste(cfg, f"text number {n}", title="Notes"))
+        except Exception as exc:                      # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=paste, args=(n,)) for n in range(40)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors and len(set(paths)) == 40
+    bodies = {p.read_text().rsplit("\n", 1)[-1] for p in cfg.inbox_dir.iterdir()}
+    assert bodies == {f"text number {n}" for n in range(40)}

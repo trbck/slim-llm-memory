@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import WikiError, llms
+from . import WikiError, llms, notes
 
 try:
     import tomllib as _toml
@@ -133,10 +133,31 @@ def load(vault: "str | Path") -> Config:
     except (_toml.TOMLDecodeError, UnicodeDecodeError) as exc:
         raise WikiError(f"{CONFIG_NAME} cannot be read: {exc}") from None
 
-    backends = {name: [str(a) for a in (b.get("cmd") or [])] for name, b in (raw.get("backends") or {}).items()}
-    for name, argv in backends.items():
-        if not argv:
+    def table(value: object, where: str) -> dict:
+        if value is None:
+            return {}
+        if not isinstance(value, dict):
+            raise WikiError(f"{CONFIG_NAME}: {where} must be a table")
+        return value
+
+    def strings(value: object, where: str) -> tuple[str, ...]:
+        if isinstance(value, str):
+            return (value,)
+        if isinstance(value, list) and all(isinstance(v, str) for v in value):
+            return tuple(value)
+        raise WikiError(f"{CONFIG_NAME}: {where} must be a text or a list of texts")
+
+    def number(value: object, where: str, kind: type) -> "int | float":
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise WikiError(f"{CONFIG_NAME}: {where} must be a number, got {value!r}")
+        return kind(value)
+
+    backends = {}
+    for name, entry in table(raw.get("backends"), "[backends]").items():
+        cmd = table(entry, f"[backends.{name}]").get("cmd")
+        if not isinstance(cmd, list) or not cmd or not all(isinstance(a, str) for a in cmd):
             raise WikiError(f"{CONFIG_NAME}: [backends.{name}] needs cmd = [\"program\", \"arg\", ...]")
+        backends[name] = list(cmd)
 
     def model(spec: object, where: str) -> str:
         if not llms.known(spec, backends):                    # type: ignore[arg-type]
@@ -144,7 +165,7 @@ def load(vault: "str | Path") -> Config:
                             f"claude:<model>, ollama:<model> or a [backends] name")
         return str(spec)
 
-    models_raw = raw.get("models") or {}
+    models_raw = table(raw.get("models"), "[models]")
     models = {}
     for job in JOBS:
         if job not in models_raw:
@@ -152,29 +173,45 @@ def load(vault: "str | Path") -> Config:
         models[job] = model(models_raw[job], f"[models] {job}")
 
     sources = []
-    for src in raw.get("sources") or [{"path": ".", "include": ["**/*.md"]}]:
+    listed = raw.get("sources", [{"path": ".", "include": ["**/*.md"]}])
+    if not isinstance(listed, list):
+        raise WikiError(f"{CONFIG_NAME}: sources must be written as [[sources]] tables")
+    for src in listed:
+        src = table(src, "[[sources]]")
         p = Path(str(src.get("path", "."))).expanduser()
         p = p if p.is_absolute() else vault / p
         p = Path(p).resolve()
         label = str(src.get("label") or ("vault" if p == vault else p.name))
-        sources.append(Source(label, p, tuple(src.get("include") or ["**/*.md"])))
+        taken = [s.label for s in sources]
+        if label in taken or label == "inbox" or (label == "vault" and p != vault) or "/" in label or not label:
+            raise WikiError(f"{CONFIG_NAME}: the source {p} needs its own `label = \"...\"`; "
+                            f"{label!r} is taken or reserved (item names start with the label)")
+        sources.append(Source(label, p, strings(src.get("include", ["**/*.md"]), f"[[sources]] include of {label}")))
 
     actions = {}
-    for name, a in (raw.get("actions") or {}).items():
-        if not a.get("goal"):
+    for name, a in table(raw.get("actions"), "[actions]").items():
+        a = table(a, f"[actions.{name}]")
+        if not a.get("goal") or not isinstance(a["goal"], str):
             raise WikiError(f"{CONFIG_NAME}: [actions.{name}] needs a goal")
-        scope = a.get("scope") or ()
-        actions[name] = Action(name=name, goal=str(a["goal"]), role=a.get("role") or None,
-                               scope=tuple([scope] if isinstance(scope, str) else scope), k=int(a.get("k", 8)),
+        k = number(a.get("k", 8), f"[actions.{name}] k", int)
+        if k < 1:
+            raise WikiError(f"{CONFIG_NAME}: [actions.{name}] k must be at least 1")
+        actions[name] = Action(name=name, goal=a["goal"], role=str(a["role"]) if a.get("role") else None,
+                               scope=strings(a.get("scope", []), f"[actions.{name}] scope"), k=int(k),
                                model=model(a["model"], f"[actions.{name}] model") if a.get("model") else None)
 
-    index = raw.get("index") or {}
-    return Config(vault=vault, models=models, backends=backends,
-                  topics={str(k): str(v) for k, v in (raw.get("topics") or {}).items()},
+    index = table(raw.get("index"), "[index]")
+    seeds = {}
+    for seed, description in table(raw.get("topics"), "[topics]").items():
+        cleaned = notes.clean_topic(seed)               # the same form the filing model's answers are brought to
+        if not cleaned:
+            raise WikiError(f"{CONFIG_NAME}: [topics] {seed!r} is not a usable topic name")
+        seeds[cleaned] = str(description)
+    return Config(vault=vault, models=models, backends=backends, topics=seeds,
                   sources=tuple(sources), actions=actions,
                   embedder=str(index.get("embedder", "ollama:nomic-embed-text")),
-                  min_score=float(index.get("min_score", 0.3)),
-                  folder=_folder((raw.get("vault") or {}).get("folder", "_wiki")))
+                  min_score=float(number(index.get("min_score", 0.3), "[index] min_score", float)),
+                  folder=_folder(table(raw.get("vault"), "[vault]").get("folder", "_wiki")))
 
 
 def init(vault: "str | Path") -> Path:

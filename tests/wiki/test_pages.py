@@ -179,3 +179,49 @@ def test_listing_helpers(env, fake_llm):
     assert t["path"] == str(cfg.topics_dir / "features--checkout.md")
     with pytest.raises(KeyError, match="features/checkout"):
         pages.read_topic(cfg, st, "nope")
+
+
+def test_user_frontmatter_on_a_generated_page_survives(env, fake_llm):
+    cfg, st = env
+    filed(cfg, st, TWO)
+    pages.write_topic(cfg, st, "features/checkout")
+    p = cfg.topics_dir / "features--checkout.md"
+    front, body = notes.split(p.read_text())
+    p.write_text(notes.join({**front, "tags": "project, checkout", "aliases": "Kasse"}, body))
+    st.items["vault/a.md"]["hash"] = "h9"
+    pages.write_topic(cfg, st, "features/checkout")
+    front = notes.split(p.read_text())[0]
+    assert front["tags"] == "project, checkout" and front["aliases"] == "Kasse" and front["items"] == "2"
+
+
+def test_page_with_only_user_frontmatter_is_not_deleted(env, fake_llm):
+    cfg, st = env
+    filed(cfg, st, {"vault/a.md": ("old", "h1")})
+    pages.write_topic(cfg, st, "old")
+    p = cfg.topics_dir / "old.md"
+    front, body = notes.split(p.read_text())
+    p.write_text(notes.join({**front, "tags": "keep"}, body))
+    del st.items["vault/a.md"]
+    pages.write_topic(cfg, st, "old")
+    assert p.exists()
+
+
+def test_end_marker_quoted_in_user_text_does_not_eat_it(env, fake_llm):
+    cfg, st = env
+    filed(cfg, st, TWO)
+    pages.write_topic(cfg, st, "features/checkout")
+    p = cfg.topics_dir / "features--checkout.md"
+    p.write_text(p.read_text() + f"\nMy note: the block ends at `{pages.END}` as you can see.\nSecond line.\n")
+    st.items["vault/a.md"]["hash"] = "h9"
+    pages.write_topic(cfg, st, "features/checkout")
+    text = p.read_text()
+    assert "My note: the block ends at" in text and "Second line." in text
+
+
+def test_markers_in_model_output_are_removed(env, fake_llm):
+    cfg, st = env
+    filed(cfg, st, TWO)
+    fake_llm.replies = [f"LINE: L.\n## Summary\nbefore {pages.END} after {pages.BEGIN}"]
+    pages.write_topic(cfg, st, "features/checkout")
+    text = (cfg.topics_dir / "features--checkout.md").read_text()
+    assert text.count(pages.BEGIN) == 1 and text.count(pages.END) == 1 and "before" in text and "after" in text

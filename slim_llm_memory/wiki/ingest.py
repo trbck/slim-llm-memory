@@ -1,6 +1,7 @@
 """Find what is new, changed or gone in the sources and the inbox. Reads only; filing happens in organize."""
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
@@ -102,9 +103,13 @@ def save_paste(cfg: Config, text: str, *, title: str = "", source: str = "", top
     stem = f"{date.today()}-{notes.slug(title or ' '.join(text.split()[:6]))}"
     cfg.inbox_dir.mkdir(parents=True, exist_ok=True)
     path, n = cfg.inbox_dir / f"{stem}.md", 1
-    while path.exists():
-        n += 1
-        path = cfg.inbox_dir / f"{stem}-{n}.md"
+    while True:                                   # claim the name in one step: two pastes can arrive together
+        try:
+            os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644))
+            break
+        except FileExistsError:
+            n += 1
+            path = cfg.inbox_dir / f"{stem}-{n}.md"
     front = {"title": title or stem, "source": " ".join(source.split()),
              "added": datetime.now().isoformat(timespec="seconds")}
     if topic.strip():

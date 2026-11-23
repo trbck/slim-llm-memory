@@ -81,3 +81,49 @@ def test_slim_memory_wiki_init(tmp_path):
     with pytest.raises(SystemExit) as e:
         slim_cli.main(["wiki", "init", "--vault", str(tmp_path)])
     assert e.value.code == 0 and (tmp_path / "wiki.toml").exists()
+
+
+BASE = "[models]\nfile='claude'\nsummarize='claude'\nact='claude'\n"
+
+
+def test_two_sources_with_one_folder_name_are_refused(tmp_path):
+    for name in ("x", "y"):
+        (tmp_path / name / "docs").mkdir(parents=True)
+    (tmp_path / "wiki.toml").write_text(
+        BASE + f"[[sources]]\npath = '{tmp_path}/x/docs'\n[[sources]]\npath = '{tmp_path}/y/docs'\n")
+    with pytest.raises(WikiError, match="label"):
+        config.load(tmp_path)
+    (tmp_path / "wiki.toml").write_text(
+        BASE + f"[[sources]]\npath = '{tmp_path}/x/docs'\n[[sources]]\npath = '{tmp_path}/y/docs'\nlabel = 'ydocs'\n")
+    assert [s.label for s in config.load(tmp_path).sources] == ["docs", "ydocs"]
+
+
+@pytest.mark.parametrize("label", ["inbox", "vault"])
+def test_reserved_source_labels_are_refused(tmp_path, label):
+    (tmp_path / "other" / label).mkdir(parents=True)
+    (tmp_path / "wiki.toml").write_text(BASE + f"[[sources]]\npath = '{tmp_path}/other/{label}'\n")
+    with pytest.raises(WikiError, match="label"):
+        config.load(tmp_path)
+
+
+@pytest.mark.parametrize("extra,word", [
+    ("[backends]\ndroid = 'x'\n", "backends"),
+    ("[backends.droid]\ncmd = 'droid exec'\n", "cmd"),
+    ("[actions.a]\ngoal = 'g'\nk = 'many'\n", "k"),
+    ("[index]\nmin_score = 'high'\n", "min_score"),
+    ("sources = 'here'\n", "sources"),
+])
+def test_wrong_value_types_are_one_line_errors(tmp_path, extra, word):
+    (tmp_path / "wiki.toml").write_text(extra + BASE if extra.startswith("sources") else BASE + extra)
+    with pytest.raises(WikiError, match=word):
+        config.load(tmp_path)
+
+
+def test_include_may_be_one_string(tmp_path):
+    (tmp_path / "wiki.toml").write_text(BASE + "[[sources]]\npath = '.'\ninclude = '**/*.md'\n")
+    assert config.load(tmp_path).sources[0].include == ("**/*.md",)
+
+
+def test_seed_topic_names_are_cleaned(tmp_path):
+    (tmp_path / "wiki.toml").write_text(BASE + '[topics]\n"Features/Check Out" = "d"\n')
+    assert config.load(tmp_path).topics == {"features/check-out": "d"}

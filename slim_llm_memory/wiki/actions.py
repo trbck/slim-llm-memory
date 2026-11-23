@@ -95,7 +95,7 @@ def run(cfg: Config, name: "str | None" = None, *, params: "dict[str, str] | Non
         if not goal or not goal.strip():
             raise WikiError("give an action name or a --goal")
         action = Action(ADHOC, goal.strip(), role, tuple(scope), 8, model)
-        used = []
+        used = [notes.slug(goal, 40)]                  # one page per goal, not one per day
     spec = action.model or cfg.models["act"]
 
     cfg.ensure_dirs()

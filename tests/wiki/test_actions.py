@@ -96,7 +96,7 @@ def test_adhoc_goal_and_role(cfg, fake_llm):
     fake_llm.replies = ["Answer [1]."]
     p = actions.run(cfg, goal="What was discussed?", role="Product owner", scope=("meetings",))
     front, _ = notes.split(p.read_text())
-    assert p.name == f"{date.today()}-adhoc.md" and front["role"] == "Product owner"
+    assert p.name == f"{date.today()}-adhoc-what-was-discussed.md" and front["role"] == "Product owner"
     assert "roadmap" in fake_llm.calls[-1][0]
 
 
@@ -141,4 +141,12 @@ def test_cli_run_adhoc(cfg, fake_llm, capsys, vault):
     fake_llm.replies = ["Answer [1]."]
     assert wiki_cli.main(["run", "--goal", "List risks", "--role", "QA lead", "--scope", "features/*",
                           "--vault", str(vault)]) == 0
-    assert capsys.readouterr().out.strip().endswith("-adhoc.md")
+    assert capsys.readouterr().out.strip().endswith("-adhoc-list-risks.md")
+
+
+def test_two_adhoc_goals_on_one_day_get_two_pages(cfg, fake_llm):
+    fake_llm.replies = ["First [1].", "Second [1]."]
+    a = actions.run(cfg, goal="List open risks")
+    b = actions.run(cfg, goal="Summarise the decisions")
+    assert a != b and "First [1]." in a.read_text() and "Second [1]." in b.read_text()
+    assert a.name == f"{date.today()}-adhoc-list-open-risks.md"

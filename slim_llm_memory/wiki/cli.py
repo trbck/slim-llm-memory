@@ -62,7 +62,6 @@ def _run(args: argparse.Namespace, extra: list[str]) -> int:
             if not key.startswith("--") or not rest:
                 raise WikiError(f"cannot read {key!r}; action parameters are given as --name value")
             params[key[2:].replace("-", "_")] = rest.pop(0)
-        extra.clear()
         print(actions.run(cfg, args.action, params=params, goal=args.goal, role=args.role,
                           scope=tuple(args.scope), model=args.model))
         return 0
@@ -88,11 +87,15 @@ def _run(args: argparse.Namespace, extra: list[str]) -> int:
 
 def main(argv: list[str]) -> int:
     args, extra = _parser().parse_known_args(argv)
+    from ..embed import EmbedderError
+    from ..store import StoreError
     try:
-        code = _run(args, extra)
-        if extra:
+        if extra and args.command != "run":       # before anything runs: a mistyped --dry-run must not sync
             raise WikiError(f"unknown arguments: {' '.join(extra)}")
-        return code
+        return _run(args, extra)
+    except (EmbedderError, StoreError, OSError, UnicodeError) as exc:
+        print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
     except WikiError as exc:
         print(str(exc), file=sys.stderr)
         from .llms import LLMError
