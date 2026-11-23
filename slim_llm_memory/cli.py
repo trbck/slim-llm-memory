@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 import fcntl
 import hashlib
 import json
@@ -81,6 +82,10 @@ def _index(lib, topic_name: str, sources: list[str], *, checkpoint_chunks: int) 
 
 
 def main(argv: list[str] | None = None) -> None:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["wiki"]:                       # the wiki has its own parser and is imported only here
+        from .wiki import cli as wiki_cli
+        raise SystemExit(wiki_cli.main(argv[1:]))
     parser = argparse.ArgumentParser(prog="slim-memory", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("index", "eval"):
