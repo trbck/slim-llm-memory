@@ -29,6 +29,11 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--scope", action="append", default=[], help="topic glob; repeat for more")
     command.add_argument("--model", default=None)
     command.add_argument("--days", type=int, default=None, help="only what was filed in the last N days")
+    command = add("theme", "turn a theme on a topic and write the page; without names, list the themes")
+    command.add_argument("theme", nargs="?", default=None)
+    command.add_argument("topic", nargs="?", default=None)
+    command.add_argument("--days", type=int, default=None, help="only what was filed in the last N days")
+    command.add_argument("--model", default=None, help="a connector for this run")
     command = add("new", "what was filed lately, by topic, with the ledger entries that came with it")
     command.add_argument("--days", type=float, default=1.0)
     command = add("serve", "local page for pasting, reading topics and running actions")
@@ -83,6 +88,13 @@ def _run(args: argparse.Namespace, extra: list[str]) -> int:
     if args.command == "mcp":
         from . import mcp as wiki_mcp
         wiki_mcp.build_server(cfg, read_only=args.read_only).run("stdio")
+        return 0
+    if args.command == "theme":
+        from . import actions
+        if not args.theme or not args.topic:
+            print(json.dumps(actions.list_themes(cfg), indent=1))
+            return 0
+        print(actions.run_theme(cfg, args.theme, args.topic, days=args.days, model=args.model))
         return 0
     if args.command == "new":
         from . import pages

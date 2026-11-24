@@ -98,6 +98,8 @@ class WikiServer(ThreadingHTTPServer):
                 elif kind == "run":
                     _, _, name, params, adhoc = job
                     self.recent.set(key, "done", str(actions.run(self.cfg, name, params=params, **adhoc)))
+                elif kind == "theme":
+                    self.recent.set(key, "done", str(actions.run_theme(self.cfg, job[2], job[3], days=job[4])))
                 elif kind == "sync":
                     r = sync.sync(self.cfg)
                     self.recent.set(key, "done", f"filed {r.filed}, refreshed {r.refreshed}, removed {r.removed}, "
@@ -142,6 +144,15 @@ class WikiServer(ThreadingHTTPServer):
         return {"doc": doc}
 
     def run(self, body: dict[str, Any]) -> dict[str, Any]:
+        if "theme" in body:
+            theme, topic = body.get("theme"), body.get("topic")
+            if not isinstance(theme, str) or theme not in self.cfg.themes:
+                raise _Refused(400, f"no such theme: {theme} (known: {', '.join(sorted(self.cfg.themes)) or 'none'})")
+            if not isinstance(topic, str) or not topic:
+                raise _Refused(400, "name the topic")
+            key = self._start(f"{theme}: {topic}", "run")
+            self.jobs.put(("theme", key, theme, topic, None))
+            return {"key": key}
         name, params = body.get("name"), body.get("params") or {}
         adhoc: dict[str, Any] = {}
         if name is None and "goal" in body:                # a goal typed into the page instead of a configured one
@@ -236,7 +247,7 @@ class WikiServer(ThreadingHTTPServer):
         try:
             if path.suffix == ".md":
                 text = path.read_text(encoding="utf-8")
-            else:                                          # a transcript, a mail: show the text it was filed as
+            else:                                          # a transcript: show the text it was filed as
                 text = readers.read(path)[1]
             return {"text": text, "path": str(path.resolve()), "link": self._rel(path)}
         except (OSError, UnicodeDecodeError, ValueError):
@@ -294,6 +305,8 @@ class _Handler(BaseHTTPRequestHandler):
                     return self._json(200, pages.read_topic(cfg, State.load(cfg.index_dir), query.get("name", "")))
                 except KeyError as exc:
                     raise _Refused(404, str(exc.args[0])) from None
+            if url.path == "/api/themes":
+                return self._json(200, actions.list_themes(cfg))
             if url.path == "/api/actions":
                 return self._json(200, actions.list_actions(cfg))
             if url.path == "/api/status":

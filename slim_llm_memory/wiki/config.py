@@ -1,7 +1,8 @@
 """``wiki.toml``: where the vault is, which model does which job, and the action list."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Any
 from pathlib import Path
 
 from . import WikiError, llms, notes
@@ -38,9 +39,19 @@ min_score = 0.3
 # over = 600                  # words; longer notes are cut
 # part = 350                  # about this many words per part
 
-# A command-line model: the prompt arrives on stdin, the answer is read from stdout.
+# Connectors: any other model, used by its name in [models], an action or a theme.
+# A command: the prompt arrives on stdin (or in place of {prompt}), the answer is read from stdout.
 # [backends.droid]
 # cmd = ["droid", "exec", "-"]
+# [backends.codex]
+# cmd = ["codex", "exec", "-"]
+# A web endpoint in the OpenAI chat format: Azure OpenAI, OpenRouter, vLLM, LM Studio, Ollama's /v1.
+# The key is read from the environment variable you name; it is never written here.
+# [backends.company]
+# url     = "https://llm.example.com/v1/chat/completions"
+# model   = "gpt-4o"
+# key_env = "COMPANY_LLM_KEY"
+# key_header = "api-key"      # Azure; leave out for "Authorization: Bearer <key>"
 
 # Optional seed topics. The filing model prefers these names and may add new ones.
 # [topics]
@@ -63,6 +74,15 @@ k     = 12
 
 [actions.meeting-prep]
 goal  = "Prepare {feature} to be presented at the next meeting"
+
+# A theme is a point of view you can turn on any topic: `slim-memory wiki theme bpm-meeting-prep <topic>`.
+[themes.bpm-meeting-prep]
+role     = "Business process manager"
+goal     = "Prepare me for a meeting about {topic}"
+sections = ["Where it stands", "Decisions already made", "Open action items and who owns them",
+            "Questions I should ask in the meeting", "Risks to raise"]
+# topics = ["features/*"]     # topic globs this theme is meant for; leave out for any topic
+# model  = "droid"            # a connector for this theme only
 
 [actions.daily-digest]
 role  = "Chief of staff"
@@ -90,10 +110,23 @@ class Action:
 
 
 @dataclass(frozen=True)
+class Theme:
+    """A point of view that can be turned on any topic: who is reading, what they want, in which shape."""
+    name: str
+    goal: str                   # may hold {topic}
+    role: "str | None"
+    sections: tuple[str, ...]   # the headings of the page, in order; empty leaves the shape to the model
+    topics: tuple[str, ...]     # topic globs the theme is meant for; empty means any topic
+    k: int
+    model: "str | None"
+    days: "int | None" = None
+
+
+@dataclass(frozen=True)
 class Config:
     vault: Path
     models: dict[str, str]
-    backends: dict[str, list[str]]
+    backends: dict[str, Any]    # name → ["program", "arg", ...] or {"url": ..., "model": ..., "key_env": ...}
     topics: dict[str, str]
     sources: tuple[Source, ...]
     actions: dict[str, Action]
@@ -102,6 +135,7 @@ class Config:
     folder: str
     split_over: int = 600       # a note of more words than this is filed in parts, each into its own topic
     split_part: int = 350       # about how many words one part holds
+    themes: dict[str, Theme] = field(default_factory=dict)
 
     @property
     def wiki_dir(self) -> Path:
@@ -168,9 +202,22 @@ def load(vault: "str | Path") -> Config:
 
     backends = {}
     for name, entry in table(raw.get("backends"), "[backends]").items():
-        cmd = table(entry, f"[backends.{name}]").get("cmd")
+        entry = table(entry, f"[backends.{name}]")
+        cmd = entry.get("cmd")
+        if "url" in entry:                                 # a web endpoint in the OpenAI chat format
+            if not isinstance(entry["url"], str) or not entry["url"].startswith(("http://", "https://")):
+                raise WikiError(f"{CONFIG_NAME}: [backends.{name}] url must start with http:// or https://")
+            if not isinstance(entry.get("model"), str) or not entry["model"]:
+                raise WikiError(f"{CONFIG_NAME}: [backends.{name}] needs model = \"...\" next to url")
+            if "key" in entry or "api_key" in entry:
+                raise WikiError(f"{CONFIG_NAME}: [backends.{name}] must not hold the key itself; "
+                                f"name an environment variable with key_env = \"...\"")
+            backends[name] = {k: entry[k] for k in ("url", "model", "key_env", "key_header", "headers", "timeout")
+                              if k in entry}
+            continue
         if not isinstance(cmd, list) or not cmd or not all(isinstance(a, str) for a in cmd):
-            raise WikiError(f"{CONFIG_NAME}: [backends.{name}] needs cmd = [\"program\", \"arg\", ...]")
+            raise WikiError(f"{CONFIG_NAME}: [backends.{name}] needs cmd = [\"program\", \"arg\", ...] "
+                            f"or url = \"https://...\" with model = \"...\"")
         backends[name] = list(cmd)
 
     def model(spec: object, where: str) -> str:
@@ -217,6 +264,20 @@ def load(vault: "str | Path") -> Config:
                                scope=strings(a.get("scope", []), f"[actions.{name}] scope"), k=int(k),
                                model=model(a["model"], f"[actions.{name}] model") if a.get("model") else None)
 
+    themes = {}
+    for name, t in table(raw.get("themes"), "[themes]").items():
+        t = table(t, f"[themes.{name}]")
+        if not t.get("goal") or not isinstance(t["goal"], str):
+            raise WikiError(f"{CONFIG_NAME}: [themes.{name}] needs a goal")
+        k = int(number(t.get("k", 10), f"[themes.{name}] k", int))
+        days = int(number(t["days"], f"[themes.{name}] days", int)) if "days" in t else None
+        if k < 1 or (days is not None and days < 1):
+            raise WikiError(f"{CONFIG_NAME}: [themes.{name}] k and days must be at least 1")
+        themes[name] = Theme(name=name, goal=t["goal"], role=str(t["role"]) if t.get("role") else None,
+                             sections=strings(t.get("sections", []), f"[themes.{name}] sections"),
+                             topics=strings(t.get("topics", []), f"[themes.{name}] topics"), k=k, days=days,
+                             model=model(t["model"], f"[themes.{name}] model") if t.get("model") else None)
+
     index = table(raw.get("index"), "[index]")
     seeds = {}
     for seed, description in table(raw.get("topics"), "[topics]").items():
@@ -230,7 +291,7 @@ def load(vault: "str | Path") -> Config:
     if split_over > 0 and split_part < 20:
         raise WikiError(f"{CONFIG_NAME}: [split] part must be at least 20 words")
     return Config(vault=vault, models=models, backends=backends, topics=seeds, split_over=split_over,
-                  split_part=split_part,
+                  split_part=split_part, themes=themes,
                   sources=tuple(sources), actions=actions,
                   embedder=str(index.get("embedder", "ollama:nomic-embed-text")),
                   min_score=float(number(index.get("min_score", 0.3), "[index] min_score", float)),

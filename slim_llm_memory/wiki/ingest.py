@@ -133,7 +133,8 @@ def save_upload(cfg: Config, name: str, data: bytes) -> Path:
     """Put an uploaded file into the inbox under a name of its own. Only the kinds the readers know."""
     suffix = Path(name).suffix.lower()
     if suffix not in readers.UPLOADS:
-        raise WikiError(f"cannot read {suffix or 'this kind of'} files; send one of: {', '.join(readers.UPLOADS)}")
+        raise WikiError(f"cannot read {suffix or 'this kind of'} files; send text as one of: "
+                        f"{', '.join(readers.UPLOADS)}")
     if not data:
         raise WikiError("nothing to save: the file is empty")
     stem = f"{date.today()}-{notes.slug(Path(name).stem)}"

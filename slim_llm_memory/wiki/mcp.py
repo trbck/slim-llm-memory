@@ -85,6 +85,14 @@ class WikiTools:
                 and (not topic.strip() or r["topic"] == topic.strip())]
         return {"entries": rows}
 
+    def themes(self) -> dict[str, Any]:
+        return {"themes": actions.list_themes(self.cfg)}
+
+    def theme(self, theme: str, topic: str, days: "int | None" = None) -> dict[str, Any]:
+        self._writable()
+        path: Path = actions.run_theme(self.cfg, theme, topic, days=days)
+        return {"path": str(path), "text": path.read_text(encoding="utf-8")}
+
     def changes(self, days: float = 1) -> dict[str, Any]:
         return {"text": pages.changes_text(self.cfg, State.load(self.cfg.index_dir), int(days * 1440))}
 
@@ -158,7 +166,19 @@ def build_server(cfg: Config, *, read_only: bool = False) -> Any:
     def wiki_changes(days: float = 1) -> dict[str, Any]:
         return call(tools.changes, days)
 
+    @server.tool(structured_output=True,
+                 description="List the themes: points of view (role, goal, headings) that can be turned on a topic.")
+    def wiki_themes() -> dict[str, Any]:
+        return call(tools.themes)
+
     if not read_only:
+        @server.tool(structured_output=True,
+                     description="Turn a theme on one topic, for example a meeting preparation for a business "
+                                 "process manager. Works from that topic's notes and open ledger entries, writes "
+                                 "a cited page under the theme's headings and returns its path and text.")
+        def wiki_theme(theme: str, topic: str, days: "int | None" = None) -> dict[str, Any]:
+            return call(tools.theme, theme, topic, days)
+
         @server.tool(structured_output=True,
                      description="Tick a ledger entry off by its id, or reopen it with done=false.")
         def wiki_done(entry: str, done: bool = True) -> dict[str, Any]:

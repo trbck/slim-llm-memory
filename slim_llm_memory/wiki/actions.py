@@ -22,10 +22,17 @@ ACT_PROMPT = """Goal: {goal}
 Work only from the numbered sources below.
 - Cite every claim with its source number in square brackets, like [2].
 - When the sources do not cover something the goal needs, say so plainly. Do not invent.
-- Write Markdown. Start with the result, not with an introduction.
+{shape}
 
 Sources:
 {sources}"""
+
+
+FREE_SHAPE = "- Write Markdown. Start with the result, not with an introduction."
+SECTION_SHAPE = """- Write Markdown under exactly these headings, in this order, with nothing before the first:
+{headings}
+- Under a heading the sources say nothing about, write "Nothing in the notes." """
+MAX_LEDGER = 30
 
 
 class _Params(dict):
@@ -78,7 +85,8 @@ def _topic_summary(cfg: Config, topic: str) -> str:
 
 def run(cfg: Config, name: "str | None" = None, *, params: "dict[str, str] | None" = None,
         goal: "str | None" = None, role: "str | None" = None, scope: tuple[str, ...] = (),
-        model: "str | None" = None, days: "int | None" = None) -> Path:
+        model: "str | None" = None, days: "int | None" = None, sections: tuple[str, ...] = (),
+        ledger: bool = False, label: "str | None" = None, k: "int | None" = None) -> Path:
     """Run a configured action (``name``) or an ad hoc one (``goal``) and return the page it wrote.
     With ``days`` it works only from what was filed in that many days."""
     if days is not None and days < 1:
@@ -98,8 +106,8 @@ def run(cfg: Config, name: "str | None" = None, *, params: "dict[str, str] | Non
     else:
         if not goal or not goal.strip():
             raise WikiError("give an action name or a --goal")
-        action = Action(ADHOC, goal.strip(), role, tuple(scope), 8, model, days)
-        used = [notes.slug(goal, 40)]                  # one page per goal, not one per day
+        action = Action(label or ADHOC, goal.strip(), role, tuple(scope), k or 8, model, days)
+        used = [" ".join(scope)] if label else [notes.slug(goal, 40)]   # one page per goal, or per theme and topic
     spec = action.model or cfg.models["act"]
 
     cfg.ensure_dirs()
@@ -132,6 +140,13 @@ def run(cfg: Config, name: "str | None" = None, *, params: "dict[str, str] | Non
             if summary:
                 sources.append((f"topic summary: {topic}", summary,
                                 f"[[{cfg.folder}/topics/{notes.topic_file(topic)}]]"))
+        if ledger:                                         # what is still open in these topics, as sources too
+            rows = [r for r in pages.ledger_rows(cfg, state) if not r["done"] and r["topic"] in topics]
+            for r in rows[:MAX_LEDGER]:
+                sources.append((f"ledger, open {r['kind'].lower()} in {r['topic']}",
+                                f"{r['text']} (owner: {r['owner'] or 'not named'}, due: {r['due'] or 'not given'}, "
+                                f"noted {r['filed'][:10]})",
+                                pages.link(cfg, r["doc"], state.items.get(r["doc"], {}).get("source", ""))))
         lib = organize.open_library(cfg)
         try:
             result = lib.ask(action.goal, action.k, topics=[notes.topic_file(t) for t in topics], route=False,
@@ -148,7 +163,8 @@ def run(cfg: Config, name: "str | None" = None, *, params: "dict[str, str] | Non
             raise WikiError(f"nothing found for this goal in: {', '.join(topics)}")
 
     listing = "\n\n".join(f"[{n}] {label}\n{text}" for n, (label, text, _) in enumerate(sources, 1))
-    prompt = ACT_PROMPT.format(goal=action.goal, sources=listing)
+    shape = SECTION_SHAPE.format(headings="\n".join(f"## {s}" for s in sections)) if sections else FREE_SHAPE
+    prompt = ACT_PROMPT.format(goal=action.goal, sources=listing, shape=shape)
     system = f"You are acting as {action.role}." if action.role else None
     answer, cited = "", []
     for _ in range(2):                                       # the model call runs outside the lock: it can take minutes
@@ -167,3 +183,24 @@ def run(cfg: Config, name: "str | None" = None, *, params: "dict[str, str] | Non
     old = path.read_text(encoding="utf-8") if path.is_file() else None
     notes.write(cfg, path, pages.merge_generated(old, front, f"# {action.goal}\n\n{answer}\n\n## Sources\n{listed}"))
     return path
+
+
+def list_themes(cfg: Config) -> list[dict[str, Any]]:
+    return [{"name": t.name, "goal": t.goal, "role": t.role, "sections": list(t.sections),
+             "topics": list(t.topics), "days": t.days} for t in cfg.themes.values()]
+
+
+def run_theme(cfg: Config, theme: str, topic: str, *, days: "int | None" = None,
+              model: "str | None" = None) -> Path:
+    """Turn a theme on one topic: the theme's role and headings, that topic's notes and open ledger entries."""
+    t = cfg.themes.get(theme)
+    if t is None:
+        raise WikiError(f"no such theme: {theme} (known: {', '.join(sorted(cfg.themes)) or 'none; add [themes.<name>] to wiki.toml'})")
+    known = scope_topics(State.load(cfg.index_dir), ())
+    if topic not in known:
+        raise WikiError(f"no such topic: {topic} (topics: {', '.join(known) or 'none yet'})")
+    if t.topics and not any(fnmatch.fnmatchcase(topic, pattern) for pattern in t.topics):
+        raise WikiError(f"the theme {theme} is meant for {', '.join(t.topics)}, not for {topic}")
+    goal = t.goal.replace("{topic}", topic) if "{topic}" in t.goal else f"{t.goal} (topic: {topic})"
+    return run(cfg, goal=goal, role=t.role, scope=(topic,), model=model or t.model, days=days or t.days,
+               sections=t.sections, ledger=True, label=theme, k=t.k)

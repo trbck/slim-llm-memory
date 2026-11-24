@@ -257,7 +257,7 @@ vault/
   (your notes, never changed)
   wiki.toml                 models, sources, seed topics, actions
   _wiki/
-    inbox/                  one file per paste or upload: .md .txt .vtt .docx .eml
+    inbox/                  one file per paste or upload (text: .md .txt .vtt)
     topics/<name>.md        summary, key points, open questions, sources
     actions/<date>-<action>.md
     index.md                topics, most recently changed first
@@ -272,8 +272,20 @@ file      = "claude"          # claude, claude:<model>, ollama:<model>, or a [ba
 summarize = "ollama:qwen2.5:7b-instruct"
 act       = "claude"
 
-[backends.droid]              # any command-line model: prompt on stdin, answer on stdout
+[backends.droid]              # a connector: any command-line model, prompt on stdin, answer on stdout
 cmd = ["droid", "exec", "-"]
+
+[backends.company]            # a connector: any endpoint in the OpenAI chat format
+url     = "https://llm.example.com/v1/chat/completions"
+model   = "gpt-4o"
+key_env = "COMPANY_LLM_KEY"   # the key is read from this environment variable, never from this file
+
+[themes.bpm-meeting-prep]     # a point of view you can turn on any topic
+role     = "Business process manager"
+goal     = "Prepare me for a meeting about {topic}"
+sections = ["Where it stands", "Decisions already made", "Open action items and who owns them",
+            "Questions I should ask in the meeting", "Risks to raise"]
+model    = "droid"            # optional: the connector that answers this theme
 
 [topics]                      # optional seed names the filing model prefers
 "features/checkout" = "Checkout flow: requirements, decisions, open points"
@@ -298,10 +310,17 @@ part = 350
 - **Your edits are kept.** Generated text sits between `<!-- wiki:begin -->` and `<!-- wiki:end -->`;
   whatever you write above or below survives every rewrite. `topic: <name>` in a note's frontmatter
   files it there and pins it.
-- **Meetings, mails and chats.** A transcript (`.vtt`, `.docx`), a mail (`.eml`) or a long paste is
-  cut into parts of about 350 words, and each part is filed by what it is about, so one meeting can
-  feed several topics. A mail keeps only the text it adds: quoted replies and the signature are cut.
-  A text already filed under another name is skipped. Outlook `.msg` and PDF files are not read.
+- **Meetings, mails and chats.** Paste the text, or add it as a text file (`.txt`, `.md`, or a `.vtt`
+  transcript, which loses its timing lines). A long one is cut into parts of about 350 words, and each
+  part is filed by what it is about, so one meeting can feed several topics. A text already filed under
+  another name is skipped. Mail files, Word files and PDFs are not read.
+- **Themes.** `slim-memory wiki theme bpm-meeting-prep features/search` (or `p` on a topic in the
+  page) writes a cited page for that one topic: the theme's role and goal, its headings in order, from
+  the topic's notes and its open ledger entries. `topics = ["features/*"]` limits a theme to matching
+  topics, `days = N` to recent notes. `wiki theme` alone lists the themes.
+- **Connectors.** A `[backends.<name>]` entry is either a command (`cmd`; put `{prompt}` in an argument
+  for a CLI that does not read stdin) or a web endpoint (`url`, `model`, `key_env`, and
+  `key_header = "api-key"` for Azure). Use its name in `[models]`, an action or a theme.
 - **Ledger.** Filing a note also takes its action items, decisions, open questions and risks, each
   with owner and due date as the note words them. They are listed in `ledger.md`, in the Ledger view
   and by `wiki ledger`. `wiki done <id>` (or `x` in the page) ticks one off; the tick survives syncs.
@@ -314,15 +333,16 @@ part = 350
   State is saved after every item, so an interrupted run continues where it stopped.
 - **`claude` sends note text to Anthropic.** It runs as a plain text model: no tools, no MCP servers,
   none of your Claude Code hooks or settings. An `ollama:` model keeps a job on this machine.
-- **Front end.** Five views: Inbox `Alt+1` (paste, add or drop files), Topics `Alt+2` (`m` moves an
+- **Front end.** Five views: Inbox `Alt+1` (paste, add or drop text files), Topics `Alt+2` (`m` moves an
   item, `e` renames or merges a topic), Actions `Alt+3` (configured ones, or your own goal, role and
   days), Wiki `Alt+4` (every page formatted, links clickable, what is new) and Ledger `Alt+5`. `s`
   syncs. A command palette on Ctrl/Cmd+K, `?` for all shortcuts, the view and selection in the address
   bar, light and dark. It listens on 127.0.0.1 only, has no login, and refuses requests from other
   sites; put a proxy with a login in front before reaching it from another machine.
 - **MCP.** `claude mcp add wiki -- slim-memory wiki mcp --vault ~/vault` gives a client
-  `wiki_search`, `wiki_topics`, `wiki_topic`, `wiki_actions`, `wiki_ledger`, `wiki_changes`,
-  `wiki_paste`, `wiki_sync`, `wiki_run`, `wiki_done`. `--read-only` leaves out the last four. Needs `pip install "slim-llm-memory[mcp]"`.
+  `wiki_search`, `wiki_topics`, `wiki_topic`, `wiki_actions`, `wiki_themes`, `wiki_ledger`,
+  `wiki_changes`, `wiki_paste`, `wiki_sync`, `wiki_run`, `wiki_theme`, `wiki_done`. `--read-only`
+  leaves out the last five. Needs `pip install "slim-llm-memory[mcp]"`.
 
 Linux and macOS. Python 3.11+, or 3.10 with `pip install tomli`.
 

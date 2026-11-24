@@ -216,9 +216,9 @@ a.btn { color: inherit; text-decoration: none; }
           </div>
           <div class="row">
             <div class="field">
-              <label for="file-pick">Or add files <span class="ui-kbd">u</span> transcripts (.vtt, .docx), mails (.eml),
-                notes (.md, .txt); dropping them on this page works too</label>
-              <input type="file" id="file-pick" multiple accept=".md,.txt,.vtt,.eml,.docx">
+              <label for="file-pick">Or add text files <span class="ui-kbd">u</span> .txt, .md or a .vtt transcript;
+                dropping them on this page works too</label>
+              <input type="file" id="file-pick" multiple accept=".md,.txt,.vtt,text/plain">
             </div>
           </div>
           <div class="note" id="paste-note" role="status"></div>
@@ -238,6 +238,7 @@ a.btn { color: inherit; text-decoration: none; }
       <div class="panel">
         <div class="bar">
           <strong class="grow" id="topic-name">No topic selected</strong>
+          <button class="btn primary" id="btn-theme-run" type="button" hidden>Theme <span class="ui-kbd">p</span></button>
           <button class="btn" id="btn-topic-ledger" type="button" hidden>Ledger <span class="ui-kbd">l</span></button>
           <button class="btn" id="btn-rename" type="button" hidden>Rename <span class="ui-kbd">e</span></button>
           <button class="btn" id="btn-move" type="button" hidden>Move item <span class="ui-kbd">m</span></button>
@@ -374,7 +375,7 @@ function newMinutes(path) {
 }
 var ADHOC = "Your own goal";
 var state = { view: "inbox", selected: "", topics: [], actions: [], openPath: "", lastPaste: null, undoTimer: 0,
-              recentTimer: 0, running: "", job: "", raw: false, showDone: false, pages: { topic: "", action: "", wiki: "" } };
+              recentTimer: 0, running: "", job: "", raw: false, showDone: false, themes: [], pages: { topic: "", action: "", wiki: "" } };
 
 function fail(message) { $("st-error").textContent = message || ""; }
 function busy(message) { $("st-job").textContent = message || ""; }
@@ -620,6 +621,7 @@ document.addEventListener("drop", function (event) {
 
 /* ── topics ────────────────────────────────────────────────────────── */
 function loadTopics() {
+  api("/api/themes").then(function (rows) { state.themes = rows; }).catch(function () {});
   return api("/api/topics").then(function (rows) {
     state.topics = rows;
     rows.forEach(function (row) { row.key = row.name; });
@@ -631,7 +633,7 @@ function loadTopics() {
     $("topic-name").textContent = "No topic selected"; setPage("topic", "");
     clear($("topic-docs")); $("topic-docs")._rows = []; $("topic-open").hidden = true;
     $("btn-rename").hidden = true; $("btn-move").hidden = true; $("topic-docs-head").hidden = true;
-    $("btn-topic-ledger").hidden = true;
+    $("btn-topic-ledger").hidden = true; $("btn-theme-run").hidden = true;
     fail("");
   }).catch(function (error) { fail(error.message); });
 }
@@ -641,7 +643,7 @@ function loadTopic(name) {
     setPage("topic", topic.text || "This topic has no page yet.");
     setOpen("topic-open", topic.text ? topic.path : "");
     $("btn-rename").hidden = false; $("btn-move").hidden = !topic.docs.length; $("topic-docs-head").hidden = false;
-    $("btn-topic-ledger").hidden = false;
+    $("btn-topic-ledger").hidden = false; $("btn-theme-run").hidden = !topic.docs.length;
     topic.docs.forEach(function (doc) { doc.key = doc.doc; });
     $("topic-docs")._enterOnly = true;
     fillList($("topic-docs"), topic.docs, function (doc) {
@@ -680,12 +682,14 @@ function showPage(path, where) {
 
 /* ── hand corrections: a small sheet asks for one name ─────────────── */
 var askDone = null;
-function ask(label, hint, value, done) {
+function ask(label, hint, value, done, choices) {
   lastFocus = document.activeElement;
   $("ask-label").textContent = label; $("ask-hint").textContent = hint;
   var options = $("ask-topics");
   clear(options);
-  state.topics.forEach(function (topic) { options.appendChild(el("option", { value: topic.name })); });
+  (choices || state.topics.map(function (topic) { return topic.name; })).forEach(function (name) {
+    options.appendChild(el("option", { value: name }));
+  });
   askDone = done;
   $("ask").hidden = false; $("ask-input").value = value || ""; $("ask-input").focus(); $("ask-input").select();
 }
@@ -718,6 +722,16 @@ function renameTopic() {
     startJob("/api/rename", { old: old, "new": name }, "Rename", function () { loadStatus(); go("topics"); });
   });
 }
+function runTheme() {
+  var topic = state.selected, names = state.themes.map(function (t) { return t.name; });
+  if (state.view !== "topics" || !topic) return;
+  if (!names.length) { fail("No themes yet: add [themes.<name>] to wiki.toml."); return; }
+  ask("Which theme for " + topic + "?", "One of: " + names.join(", ") + ". The page opens in the Wiki view when it is written.",
+      names.length === 1 ? names[0] : "", function (theme) {
+        startJob("/api/run", { theme: theme, topic: topic }, "Theme " + theme, function (row) { go("wiki", row.detail); });
+      }, names);
+}
+$("btn-theme-run").addEventListener("click", runTheme);
 $("btn-move").addEventListener("click", moveItem);
 $("btn-rename").addEventListener("click", renameTopic);
 
@@ -893,6 +907,8 @@ var COMMANDS = [
     run: function () { go("wiki", "new:visit"); } },
   { id: "go-ledger", title: "Go to Ledger: action items, decisions, open questions, risks", keys: "Alt+5",
     run: function () { go("ledger"); } },
+  { id: "run-theme", title: "Topics: turn a theme on the shown topic (meeting prep, brief, handover)", keys: "p",
+    when: "topics", ready: function () { return !!state.selected; }, run: runTheme },
   { id: "topic-ledger", title: "Topics: show the ledger of the shown topic", keys: "l", when: "topics",
     ready: function () { return !!state.selected; }, run: function () { go("ledger", state.selected); } },
   { id: "toggle-done", title: "Ledger: tick the marked entry off, or reopen it", keys: "x", when: "ledger",
@@ -907,7 +923,7 @@ var COMMANDS = [
   { id: "toggle-raw", title: "Switch between the formatted page and its Markdown text", keys: "v", run: toggleRaw },
   { id: "new-paste", title: "Paste: put the cursor in the text box", keys: "n",
     run: function () { go("inbox"); $("paste-text").focus(); } },
-  { id: "add-files", title: "Inbox: add files (transcripts, mails, notes)", keys: "u",
+  { id: "add-files", title: "Inbox: add text files (.txt, .md, .vtt)", keys: "u",
     run: function () { go("inbox"); $("file-pick").click(); } },
   { id: "send-paste", title: "Paste: send the text", keys: "Mod+Enter", when: "inbox", run: sendPaste },
   { id: "undo-paste", title: "Paste: put the last sent text back", keys: "Mod+Z", when: "inbox",
