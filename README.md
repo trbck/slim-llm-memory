@@ -250,18 +250,19 @@ slim-memory wiki mcp   --vault ~/vault      # MCP server over stdio
 ```
 
 Also: `status`, `move <item> <topic>` (pins the item there), `rename <old> <new>` (merges when the new
-name exists).
+name exists), `ledger`, `done <id>`, `new --days 1`.
 
 ```
 vault/
   (your notes, never changed)
   wiki.toml                 models, sources, seed topics, actions
   _wiki/
-    inbox/                  one file per paste
+    inbox/                  one file per paste or upload: .md .txt .vtt .docx .eml
     topics/<name>.md        summary, key points, open questions, sources
     actions/<date>-<action>.md
     index.md                topics, most recently changed first
     filing.md               where each item went and why
+    ledger.md               action items, decisions, open questions and risks, with owner and due date
     .index/                 search index and state; safe to delete, sync rebuilds it
 ```
 
@@ -284,21 +285,44 @@ include = ["**/*.md"]
 [actions.meeting-prep]
 goal  = "Prepare {feature} to be presented at the next meeting"
 scope = ["features/*"]
+
+[actions.daily-digest]
+goal  = "What came in, what was decided, who has to do what next"
+days  = 1                     # only what was filed in the last day
+
+[split]                       # optional; these are the defaults
+over = 600                    # a note of more words is filed in parts, each into its own topic
+part = 350
 ```
 
 - **Your edits are kept.** Generated text sits between `<!-- wiki:begin -->` and `<!-- wiki:end -->`;
   whatever you write above or below survives every rewrite. `topic: <name>` in a note's frontmatter
   files it there and pins it.
+- **Meetings, mails and chats.** A transcript (`.vtt`, `.docx`), a mail (`.eml`) or a long paste is
+  cut into parts of about 350 words, and each part is filed by what it is about, so one meeting can
+  feed several topics. A mail keeps only the text it adds: quoted replies and the signature are cut.
+  A text already filed under another name is skipped. Outlook `.msg` and PDF files are not read.
+- **Ledger.** Filing a note also takes its action items, decisions, open questions and risks, each
+  with owner and due date as the note words them. They are listed in `ledger.md`, in the Ledger view
+  and by `wiki ledger`. `wiki done <id>` (or `x` in the page) ticks one off; the tick survives syncs.
+  An entry's wording decides its id, so a note rewritten in other words reopens it.
+- **What is new.** `wiki new --days 1` prints what was filed lately, by topic, with the ledger entries
+  that came with it, and asks no model. An action with `days = N` works only from those notes. For a
+  digest every morning: `0 7 * * 1-5 slim-memory wiki sync --vault ~/vault && slim-memory wiki run
+  daily-digest --vault ~/vault` in cron.
 - **Unchanged material costs nothing.** A second `sync` makes no model call and embeds nothing.
   State is saved after every item, so an interrupted run continues where it stopped.
 - **`claude` sends note text to Anthropic.** It runs as a plain text model: no tools, no MCP servers,
   none of your Claude Code hooks or settings. An `ollama:` model keeps a job on this machine.
-- **Front end.** Three views (Inbox `Alt+1`, Topics `Alt+2`, Actions `Alt+3`), a command palette on
-  Ctrl/Cmd+K, `?` for all shortcuts, the view and selection in the address bar, light and dark. It
-  listens on 127.0.0.1 only and refuses requests from other sites.
+- **Front end.** Five views: Inbox `Alt+1` (paste, add or drop files), Topics `Alt+2` (`m` moves an
+  item, `e` renames or merges a topic), Actions `Alt+3` (configured ones, or your own goal, role and
+  days), Wiki `Alt+4` (every page formatted, links clickable, what is new) and Ledger `Alt+5`. `s`
+  syncs. A command palette on Ctrl/Cmd+K, `?` for all shortcuts, the view and selection in the address
+  bar, light and dark. It listens on 127.0.0.1 only, has no login, and refuses requests from other
+  sites; put a proxy with a login in front before reaching it from another machine.
 - **MCP.** `claude mcp add wiki -- slim-memory wiki mcp --vault ~/vault` gives a client
-  `wiki_search`, `wiki_topics`, `wiki_topic`, `wiki_actions`, `wiki_paste`, `wiki_sync`, `wiki_run`.
-  `--read-only` leaves out the last three. Needs `pip install "slim-llm-memory[mcp]"`.
+  `wiki_search`, `wiki_topics`, `wiki_topic`, `wiki_actions`, `wiki_ledger`, `wiki_changes`,
+  `wiki_paste`, `wiki_sync`, `wiki_run`, `wiki_done`. `--read-only` leaves out the last four. Needs `pip install "slim-llm-memory[mcp]"`.
 
 Linux and macOS. Python 3.11+, or 3.10 with `pip install tomli`.
 

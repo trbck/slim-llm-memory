@@ -132,6 +132,8 @@ a.btn { color: inherit; text-decoration: none; }
 .opt .rest { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
              color: var(--ui-fg-muted); }
 .opt .tag { font: 11px var(--ui-mono); white-space: nowrap; }
+.opt .tag.who { flex: 0 1 auto; max-width: 38%; overflow: hidden; text-overflow: ellipsis; color: var(--ui-fg-muted); }
+.opt .what { flex: 1 1 60%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tag.ok { color: var(--ui-up); } .tag.bad { color: var(--ui-down); } .tag.wait { color: var(--ui-warn); }
 .empty { padding: 10px; color: var(--ui-fg-muted); }
 
@@ -760,8 +762,8 @@ function loadLedger(keep) {
       return el("div", { title: row.text },
                 el("span", { "class": "tag " + (row.done ? "ok" : row.age_days > 7 ? "bad" : "wait"),
                              text: row.done ? "done" : row.kind.toLowerCase() }),
-                el("span", { "class": "rest", text: row.text }),
-                el("span", { "class": "tag", text: who || (row.age_days + "d") }));
+                el("span", { "class": "what", text: row.text }),
+                el("span", { "class": "tag who", text: who || (row.age_days + "d"), title: who }));
     }, function (row) { if (row.link) go("wiki", row.link); }, keep || "",
        topic ? "Nothing open in this topic." : "Nothing here yet. Entries are taken from notes when they are filed.");
     if (!shown.length) showEntry(null);
