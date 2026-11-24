@@ -14,6 +14,10 @@ from .ingest import Item
 from .state import State
 
 UNSORTED = "unsorted"
+PART_HINT = """
+This is one part of a longer note, such as a meeting transcript or a mail thread. File it by what this part
+is about (the project, feature, person or problem discussed), not by the kind of document it comes from.
+"""
 FILING_WORDS = 400
 CANDIDATES = 5
 
@@ -25,7 +29,7 @@ Existing topics (name — what it holds):
 Note name: {doc}
 Note text (opening):
 {text}
-
+{hint}
 Pick the existing topic that fits. Create a new topic only when none fits; a new name is short,
 lowercase, and may have one group in front, like "features/checkout".
 Answer with JSON only: {{"topic": "<name>", "reason": "<one line>"}}"""
@@ -73,7 +77,8 @@ def choose_topic(cfg: Config, state: State, lib: Library, item: Item) -> tuple[s
         if name and name not in offered:
             offered.append(name)
     listing = "\n".join(f"- {name} — {topics.get(name, '')}" for name in offered) or "(none yet)"
-    prompt = FILE_PROMPT.format(topics=listing, doc=item.doc, text=" ".join(item.text.split()[:FILING_WORDS]))
+    prompt = FILE_PROMPT.format(topics=listing, doc=item.doc, text=" ".join(item.text.split()[:FILING_WORDS]),
+                                hint=PART_HINT if item.part else "")
     for _ in range(2):
         topic, reason = _parse(llms.complete(cfg.models["file"], prompt, backends=cfg.backends))
         if topic:

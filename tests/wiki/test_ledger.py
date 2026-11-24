@@ -27,10 +27,19 @@ def model(prompt: str) -> str:
     return "LINE: L.\n## Summary\ns"
 
 
+CALLS = {}
+
+
+def cfg_calls(cfg):
+    return CALLS[cfg.vault]
+
+
 @pytest.fixture
 def cfg(vault, fake_llm):
     fake_llm.default = model
-    return config.load(vault)
+    cfg = config.load(vault)
+    CALLS[cfg.vault] = fake_llm.calls
+    return cfg
 
 
 def test_short_text_stays_whole_and_long_text_is_cut_at_headings():
@@ -51,6 +60,8 @@ def test_long_note_is_filed_in_parts_into_different_topics(cfg, vault):
     assert report.filed == len(docs) >= 3 and docs[0] == "vault/long.md#1"
     assert {state.items[d]["topic"] for d in docs} == {"hiring", "meetings"}
     assert sync.sync(cfg).filed == 0                                 # nothing new the second time
+    filing = [p for p, _ in cfg_calls(cfg) if p.startswith("You are filing")]
+    assert filing and all("not by the kind of document" in p for p in filing)
     assert "Standup point" in ingest.body_of(cfg, state.items[docs[-1]])
 
 
