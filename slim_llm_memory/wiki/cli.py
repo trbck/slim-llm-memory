@@ -35,6 +35,11 @@ def _parser() -> argparse.ArgumentParser:
     command = add("move", "put one item into a topic and pin it there")
     command.add_argument("doc")
     command.add_argument("topic")
+    command = add("ledger", "action items, decisions, open questions and risks taken from the notes, as JSON")
+    command.add_argument("--all", action="store_true", help="include entries that are ticked off")
+    command = add("done", "tick a ledger entry off by its id")
+    command.add_argument("id")
+    command.add_argument("--undo", action="store_true", help="reopen the entry")
     command = add("rename", "rename a topic; merges when the new name exists")
     command.add_argument("old")
     command.add_argument("new")
@@ -75,6 +80,15 @@ def _run(args: argparse.Namespace, extra: list[str]) -> int:
     if args.command == "mcp":
         from . import mcp as wiki_mcp
         wiki_mcp.build_server(cfg, read_only=args.read_only).run("stdio")
+        return 0
+    if args.command == "ledger":
+        from . import pages
+        from .state import State
+        rows = pages.ledger_rows(cfg, State.load(cfg.index_dir))
+        print(json.dumps([r for r in rows if args.all or not r["done"]], indent=1))
+        return 0
+    if args.command == "done":
+        print(json.dumps(sync.set_done(cfg, args.id, not args.undo)))
         return 0
     if args.command == "move":
         print(json.dumps({"doc": args.doc, "topic": sync.move(cfg, args.doc, args.topic)}))

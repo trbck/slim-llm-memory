@@ -5,7 +5,7 @@ Generated text sits between two marker lines. Whatever the user writes above or 
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -20,8 +20,20 @@ ITEM_WORDS = 1500
 TOPIC_WORDS = 3000
 GROUP = 20
 
+KINDS = ("ACTION", "DECISION", "QUESTION", "RISK")
+KIND_TITLES = {"ACTION": "Action items", "DECISION": "Decisions", "QUESTION": "Open questions", "RISK": "Risks"}
+MAX_RECORDS = 12
+RECORD = re.compile(r"^\s*(?:[-*]\s*)?\**(ACTION|DECISION|QUESTION|RISK)\**\s*\|(.+)$", re.I)
+
 ITEM_PROMPT = """Summarise this note in at most 80 words. Keep names, numbers, decisions and open points.
-Answer with the summary only.
+
+After the summary, list what the note commits people to, one per line, in exactly this form. Use "-" for
+a field the note does not give. Leave the list out when the note has none.
+ACTION | <what has to be done> | <owner> | <due date as written>
+DECISION | <what was decided> | <who decided> | <when>
+QUESTION | <what is still open> | <who has to answer> | -
+RISK | <what could go wrong> | <who owns it> | -
+Use only what the note says. Do not turn the same point into two lines.
 
 Note: {doc}
 
@@ -100,14 +112,82 @@ def link(cfg: Config, doc: str, source: str) -> str:
     return f"`{source or doc}`"
 
 
+def parse_item(answer: str) -> tuple[str, list[dict[str, str]]]:
+    """``(summary, records)`` from the model's answer: the record lines are taken out of the summary."""
+    kept, records = [], []
+    for line in answer.splitlines():
+        match = RECORD.match(line)
+        cells = [" ".join(c.split()).strip("*") for c in match.group(2).split("|")] if match else []
+        if not match or not cells[0] or cells[0] == "-":
+            kept.append(line)
+            continue
+        cells += ["", "", ""]
+        blank = lambda value: "" if value in ("-", "—", "none", "None", "n/a") else value   # noqa: E731
+        records.append({"kind": match.group(1).upper(), "text": cells[0], "owner": blank(cells[1]),
+                        "due": blank(cells[2])})
+    return " ".join(" ".join(kept).split()), records[:MAX_RECORDS]
+
+
+def needs_summary(record: dict) -> bool:
+    return (not record.get("summary") or record.get("summary_hash") != record.get("hash")
+            or "records" not in record)
+
+
 def summarize_item(cfg: Config, state: State, doc: str, text: str) -> bool:
     record = state.items[doc]
-    if record.get("summary") and record.get("summary_hash") == record.get("hash"):
+    if not needs_summary(record):
         return False
     prompt = ITEM_PROMPT.format(doc=doc, text=" ".join(text.split()[:ITEM_WORDS]))
-    record["summary"] = " ".join(llms.complete(cfg.models["summarize"], prompt, backends=cfg.backends).split())
+    answer = llms.complete(cfg.models["summarize"], prompt, backends=cfg.backends)
+    record["summary"], record["records"] = parse_item(answer)
     record["summary_hash"] = record.get("hash", "")
     return True
+
+
+def ledger_rows(cfg: Config, state: State) -> list[dict[str, Any]]:
+    """Every decision, action item, open question and risk the notes hold: open ones first, oldest first."""
+    rows: dict[str, dict[str, Any]] = {}
+    today = date.today()
+    for doc, rec in state.items.items():
+        note = rec.get("base") or doc
+        for entry in rec.get("records") or []:
+            key = notes.text_hash(f"{note}|{entry['kind']}|{' '.join(entry['text'].lower().split())}")[:10]
+            filed = rec.get("filed", "")
+            try:
+                age = (today - date.fromisoformat(filed[:10])).days
+            except ValueError:
+                age = 0
+            rows.setdefault(key, {"id": key, "kind": entry["kind"], "text": entry["text"],
+                                  "owner": entry.get("owner", ""), "due": entry.get("due", ""),
+                                  "topic": rec.get("topic", ""), "doc": doc, "filed": filed, "age_days": age,
+                                  "link": _vault_link(cfg, rec.get("source", "")),
+                                  "done": key in state.done, "done_on": state.done.get(key, "")})
+    return sorted(rows.values(), key=lambda r: (r["done"], KINDS.index(r["kind"]), r["filed"], r["text"]))
+
+
+def write_ledger(cfg: Config, state: State) -> Path:
+    def cell(value: object) -> str:
+        return " ".join(str(value).split()).replace("|", "/")
+
+    rows = ledger_rows(cfg, state)
+    still = [r for r in rows if not r["done"]]
+    out = ["# Ledger", "", "What the notes commit people to, taken from each note when it is filed.",
+           "Tick an entry off in the wiki page (Ledger, key x) or with `slim-memory wiki done <id>`.", "",
+           f"Open: {len(still)}. Done: {len(rows) - len(still)}.", ""]
+    for kind in KINDS:
+        mine = [r for r in rows if r["kind"] == kind]
+        if not mine:
+            continue
+        out += [f"## {KIND_TITLES[kind]}", "", "| Done | What | Owner | Due | Topic | Source | Id |",
+                "|---|---|---|---|---|---|---|"]
+        for r in mine:
+            source = f"[[{r['link'][:-3] if r['link'].endswith('.md') else r['link']}]]" if r["link"] else cell(r["doc"])
+            out.append(f"| {'x' if r['done'] else ''} | {cell(r['text'])} | {cell(r['owner'])} | {cell(r['due'])} | "
+                       f"{cell(r['topic'])} | {source} | {r['id']} |")
+        out.append("")
+    path = cfg.wiki_dir / "ledger.md"
+    notes.write(cfg, path, "\n".join(out))
+    return path
 
 
 def page_path(cfg: Config, topic: str) -> Path:

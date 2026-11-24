@@ -96,9 +96,10 @@ def test_nothing_left_locked_between_calls(cfg):
 async def test_server_registers_tools(cfg):
     pytest.importorskip("mcp")
     names = {t.name for t in await mcp_mod.build_server(cfg).list_tools()}
-    assert names == {"wiki_search", "wiki_topics", "wiki_topic", "wiki_actions", "wiki_paste", "wiki_sync", "wiki_run"}
+    assert names == {"wiki_search", "wiki_topics", "wiki_topic", "wiki_actions", "wiki_paste", "wiki_sync", "wiki_run",
+                     "wiki_ledger", "wiki_done"}
     names = {t.name for t in await mcp_mod.build_server(cfg, read_only=True).list_tools()}
-    assert names == {"wiki_search", "wiki_topics", "wiki_topic", "wiki_actions"}
+    assert names == {"wiki_search", "wiki_topics", "wiki_topic", "wiki_actions", "wiki_ledger"}
 
 
 async def test_server_tool_call_and_readable_error(cfg):

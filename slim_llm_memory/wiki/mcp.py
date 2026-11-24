@@ -72,10 +72,22 @@ class WikiTools:
         path = ingest.save_paste(self.cfg, text, title=title, source=source, topic=topic)
         doc = f"{ingest.INBOX}/{path.name}"
         sync.sync(self.cfg, only=[doc])
-        record = State.load(self.cfg.index_dir).items.get(doc)
-        if record is None:
+        state = State.load(self.cfg.index_dir)
+        topics = sorted({state.items[d]["topic"] for d in sync.docs_of(state, doc)})
+        if not topics:
             raise WikiError(f"saved as {path}, but not filed; run `slim-memory wiki sync`")
-        return {"doc": doc, "topic": record["topic"]}
+        return {"doc": doc, "topic": ", ".join(topics)}
+
+    def ledger(self, owner: str = "", topic: str = "", include_done: bool = False) -> dict[str, Any]:
+        rows = pages.ledger_rows(self.cfg, State.load(self.cfg.index_dir))
+        rows = [r for r in rows if (include_done or not r["done"])
+                and owner.strip().lower() in r["owner"].lower()
+                and (not topic.strip() or r["topic"] == topic.strip())]
+        return {"entries": rows}
+
+    def done(self, entry: str, done: bool = True) -> dict[str, Any]:
+        self._writable()
+        return sync.set_done(self.cfg, entry, done)
 
     def sync(self, limit: "int | None" = None, dry_run: bool = False) -> dict[str, Any]:
         if dry_run:
@@ -130,7 +142,19 @@ def build_server(cfg: Config, *, read_only: bool = False) -> Any:
     def wiki_actions() -> dict[str, Any]:
         return call(tools.actions)
 
+    @server.tool(structured_output=True,
+                 description="The ledger: action items, decisions, open questions and risks taken from the "
+                             "notes, each with owner, due date, topic, source and age in days. Open entries "
+                             "only unless `include_done`; narrow it with `owner` (part of a name) or `topic`.")
+    def wiki_ledger(owner: str = "", topic: str = "", include_done: bool = False) -> dict[str, Any]:
+        return call(tools.ledger, owner, topic, include_done)
+
     if not read_only:
+        @server.tool(structured_output=True,
+                     description="Tick a ledger entry off by its id, or reopen it with done=false.")
+        def wiki_done(entry: str, done: bool = True) -> dict[str, Any]:
+            return call(tools.done, entry, done)
+
         @server.tool(structured_output=True,
                      description="Add text to the wiki. It is saved to the inbox and filed into a topic by the "
                                  "model (or into `topic` when given). Returns the item name and its topic.")

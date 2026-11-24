@@ -88,10 +88,11 @@ class WikiServer(ThreadingHTTPServer):
             try:
                 if kind == "paste":
                     sync.sync(self.cfg, only=[key])
-                    record = State.load(self.cfg.index_dir).items.get(key)
-                    if record is None:
+                    state = State.load(self.cfg.index_dir)
+                    topics = sorted({state.items[d]["topic"] for d in sync.docs_of(state, key)})
+                    if not topics:
                         raise WikiError("saved, but not filed; run `slim-memory wiki sync`")
-                    self.recent.set(key, "filed", record["topic"])
+                    self.recent.set(key, "filed", ", ".join(topics))
                 elif kind == "run":
                     _, _, name, params, adhoc = job
                     self.recent.set(key, "done", str(actions.run(self.cfg, name, params=params, **adhoc)))
@@ -168,6 +169,15 @@ class WikiServer(ThreadingHTTPServer):
         self.jobs.put(("rename", key, old, new))
         return {"key": key}
 
+    def done(self, body: dict[str, Any]) -> dict[str, Any]:
+        entry = body.get("id")
+        if not isinstance(entry, str):
+            raise _Refused(400, "name the ledger entry")
+        try:
+            return sync.set_done(self.cfg, entry, body.get("done") is not False)
+        except WikiError as exc:
+            raise _Refused(400, str(exc)) from None
+
     def _rel(self, path: Path) -> str:
         """The path as a link inside the vault; empty for a file that lives elsewhere."""
         try:
@@ -178,7 +188,8 @@ class WikiServer(ThreadingHTTPServer):
     def page_list(self) -> list[dict[str, str]]:
         """The pages the wiki wrote: index, filing log, topic pages, then action pages, newest first."""
         cfg, rows = self.cfg, []
-        found = [(cfg.wiki_dir / "index.md", "wiki", "Index"), (cfg.wiki_dir / "filing.md", "wiki", "Filing log")]
+        found = [(cfg.wiki_dir / "index.md", "wiki", "Index"), (cfg.wiki_dir / "filing.md", "wiki", "Filing log"),
+                 (cfg.wiki_dir / "ledger.md", "wiki", "Ledger")]
         found += [(pages.page_path(cfg, t), "topic", t) for t in sorted(State.load(cfg.index_dir).topics)]
         if cfg.actions_dir.is_dir():
             found += [(p, "action", p.stem) for p in sorted(cfg.actions_dir.glob("*.md"), reverse=True)]
@@ -262,6 +273,8 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._json(200, actions.list_actions(cfg))
             if url.path == "/api/status":
                 return self._json(200, sync.status(cfg))
+            if url.path == "/api/ledger":
+                return self._json(200, pages.ledger_rows(cfg, State.load(cfg.index_dir)))
             if url.path == "/api/pages":
                 return self._json(200, self.server.page_list())
             if url.path == "/api/page":
@@ -309,6 +322,8 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._json(200, self.server.move(body))
             if path == "/api/rename":
                 return self._json(200, self.server.rename(body))
+            if path == "/api/done":
+                return self._json(200, self.server.done(body))
             raise _Refused(404, "no such route")
         except _Refused as exc:
             self._refuse(exc)

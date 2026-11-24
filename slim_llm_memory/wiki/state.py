@@ -17,13 +17,15 @@ LOCK_NAME = "wiki.lock"
 
 class State:
     """``items``: doc → hash, topic, pinned, reason, summary, summary_hash, source, filed.
-    ``topics``: name → line (one-sentence summary), page_hash, updated."""
+    ``topics``: name → line (one-sentence summary), page_hash, updated.
+    ``done``: ledger entry id → the day it was ticked off."""
 
     def __init__(self, index_dir: Path) -> None:
         self.index_dir = Path(index_dir)
         self.items: dict[str, dict[str, Any]] = {}
         self.topics: dict[str, dict[str, Any]] = {}
         self.last_sync: "str | None" = None
+        self.done: dict[str, str] = {}
 
     @classmethod
     def load(cls, index_dir: Path) -> "State":
@@ -33,6 +35,7 @@ class State:
             state.items = dict(raw.get("items") or {})
             state.topics = dict(raw.get("topics") or {})
             state.last_sync = raw.get("last_sync")
+            state.done = dict(raw.get("done") or {})
         except (OSError, ValueError, AttributeError):
             pass                                        # missing or damaged: the index is a cache, start empty
         return state
@@ -41,7 +44,8 @@ class State:
         self.index_dir.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=self.index_dir, prefix=".state-")
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({"items": self.items, "topics": self.topics, "last_sync": self.last_sync}, f, indent=1)
+            json.dump({"items": self.items, "topics": self.topics, "last_sync": self.last_sync,
+                       "done": self.done}, f, indent=1)
         os.replace(tmp, self.index_dir / STATE_NAME)
 
     def docs_in(self, topic: str) -> list[str]:

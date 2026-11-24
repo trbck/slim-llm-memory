@@ -32,6 +32,12 @@ act       = "claude"          # default for actions
 embedder  = "ollama:nomic-embed-text"
 min_score = 0.3
 
+# A long note (a meeting transcript, a mail thread) is filed in parts, so each part can go to its own
+# topic. `over = 0` files every note whole.
+# [split]
+# over = 600                  # words; longer notes are cut
+# part = 350                  # about this many words per part
+
 # A command-line model: the prompt arrives on stdin, the answer is read from stdout.
 # [backends.droid]
 # cmd = ["droid", "exec", "-"]
@@ -88,6 +94,8 @@ class Config:
     embedder: str
     min_score: float
     folder: str
+    split_over: int = 600       # a note of more words than this is filed in parts, each into its own topic
+    split_part: int = 350       # about how many words one part holds
 
     @property
     def wiki_dir(self) -> Path:
@@ -207,7 +215,13 @@ def load(vault: "str | Path") -> Config:
         if not cleaned:
             raise WikiError(f"{CONFIG_NAME}: [topics] {seed!r} is not a usable topic name")
         seeds[cleaned] = str(description)
-    return Config(vault=vault, models=models, backends=backends, topics=seeds,
+    split = table(raw.get("split"), "[split]")
+    split_over = int(number(split.get("over", 600), "[split] over", int))
+    split_part = int(number(split.get("part", 350), "[split] part", int))
+    if split_over > 0 and split_part < 20:
+        raise WikiError(f"{CONFIG_NAME}: [split] part must be at least 20 words")
+    return Config(vault=vault, models=models, backends=backends, topics=seeds, split_over=split_over,
+                  split_part=split_part,
                   sources=tuple(sources), actions=actions,
                   embedder=str(index.get("embedder", "ollama:nomic-embed-text")),
                   min_score=float(number(index.get("min_score", 0.3), "[index] min_score", float)),

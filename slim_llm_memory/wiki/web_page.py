@@ -194,6 +194,7 @@ a.btn { color: inherit; text-decoration: none; }
     <a href="#/topics" data-view="topics">Topics <span class="ui-kbd">Alt+2</span></a>
     <a href="#/actions" data-view="actions">Actions <span class="ui-kbd">Alt+3</span></a>
     <a href="#/wiki" data-view="wiki">Wiki <span class="ui-kbd">Alt+4</span></a>
+    <a href="#/ledger" data-view="ledger">Ledger <span class="ui-kbd">Alt+5</span></a>
   </nav>
 
   <main class="main" id="main" data-ui-region="content" tabindex="-1">
@@ -228,6 +229,7 @@ a.btn { color: inherit; text-decoration: none; }
       <div class="panel">
         <div class="bar">
           <strong class="grow" id="topic-name">No topic selected</strong>
+          <button class="btn" id="btn-topic-ledger" type="button" hidden>Ledger <span class="ui-kbd">l</span></button>
           <button class="btn" id="btn-rename" type="button" hidden>Rename <span class="ui-kbd">e</span></button>
           <button class="btn" id="btn-move" type="button" hidden>Move item <span class="ui-kbd">m</span></button>
           <a class="btn" id="topic-open" hidden>Open in Obsidian <span class="ui-kbd">o</span></a>
@@ -274,6 +276,23 @@ a.btn { color: inherit; text-decoration: none; }
         </div>
         <div class="body">
           <div class="md" id="wiki-text"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="view-ledger" class="split" hidden>
+      <div class="panel">
+        <h2 id="ledger-head">Ledger</h2>
+        <div class="list" id="ledger" role="listbox" tabindex="0" aria-label="Ledger entries"></div>
+      </div>
+      <div class="panel">
+        <div class="bar">
+          <strong class="grow" id="entry-kind">No entry marked</strong>
+          <button class="btn" id="btn-all" type="button"><span id="all-name">Show done</span> <span class="ui-kbd">a</span></button>
+          <button class="btn primary" id="btn-done" type="button" disabled><span id="done-name">Done</span> <span class="ui-kbd">x</span></button>
+        </div>
+        <div class="body">
+          <div class="md" id="entry-text"></div>
         </div>
       </div>
     </section>
@@ -335,10 +354,10 @@ function store(key, value) {
 }
 
 /* ── state ─────────────────────────────────────────────────────────── */
-var VIEWS = ["inbox", "topics", "actions", "wiki"];
+var VIEWS = ["inbox", "topics", "actions", "wiki", "ledger"];
 var ADHOC = "Your own goal";
 var state = { view: "inbox", selected: "", topics: [], actions: [], openPath: "", lastPaste: null, undoTimer: 0,
-              recentTimer: 0, running: "", job: "", raw: false, pages: { topic: "", action: "", wiki: "" } };
+              recentTimer: 0, running: "", job: "", raw: false, showDone: false, pages: { topic: "", action: "", wiki: "" } };
 
 function fail(message) { $("st-error").textContent = message || ""; }
 function busy(message) { $("st-job").textContent = message || ""; }
@@ -461,6 +480,7 @@ function setActive(box, index, quiet) {
   index = Math.max(0, Math.min(options.length - 1, index));
   options.forEach(function (o, i) { o.classList.toggle("active", i === index); });
   box._active = index;
+  if (box._onActive) box._onActive((box._rows || [])[index]);
   box.setAttribute("aria-activedescendant", options[index].id);
   if (!quiet) options[index].scrollIntoView({ block: "nearest" });
 }
@@ -476,7 +496,7 @@ function listKey(event) {
   else return;
   event.preventDefault();
 }
-["recent", "topics", "topic-docs", "actions", "pages"].forEach(function (id) { $(id).addEventListener("keydown", listKey); });
+["recent", "topics", "topic-docs", "actions", "pages", "ledger"].forEach(function (id) { $(id).addEventListener("keydown", listKey); });
 
 /* ── the address bar holds the view and the selection ──────────────── */
 function go(view, selected) {
@@ -499,6 +519,7 @@ function route() {
   if (view === "topics") loadTopics();
   if (view === "actions") loadActions();
   if (view === "wiki") loadPages();
+  if (view === "ledger") loadLedger();
 }
 window.addEventListener("hashchange", route);
 
@@ -564,6 +585,7 @@ function loadTopics() {
     $("topic-name").textContent = "No topic selected"; setPage("topic", "");
     clear($("topic-docs")); $("topic-docs")._rows = []; $("topic-open").hidden = true;
     $("btn-rename").hidden = true; $("btn-move").hidden = true; $("topic-docs-head").hidden = true;
+    $("btn-topic-ledger").hidden = true;
     fail("");
   }).catch(function (error) { fail(error.message); });
 }
@@ -573,6 +595,7 @@ function loadTopic(name) {
     setPage("topic", topic.text || "This topic has no page yet.");
     setOpen("topic-open", topic.text ? topic.path : "");
     $("btn-rename").hidden = false; $("btn-move").hidden = !topic.docs.length; $("topic-docs-head").hidden = false;
+    $("btn-topic-ledger").hidden = false;
     topic.docs.forEach(function (doc) { doc.key = doc.doc; });
     $("topic-docs")._enterOnly = true;
     fillList($("topic-docs"), topic.docs, function (doc) {
@@ -644,6 +667,66 @@ function renameTopic() {
 }
 $("btn-move").addEventListener("click", moveItem);
 $("btn-rename").addEventListener("click", renameTopic);
+
+/* ── ledger: what the notes commit people to ───────────────────────── */
+var KIND_NAMES = { ACTION: "Action item", DECISION: "Decision", QUESTION: "Open question", RISK: "Risk" };
+function markedEntry() {
+  var box = $("ledger"), rows = box._rows || [];
+  return state.view === "ledger" ? rows[box._active || 0] || null : null;
+}
+function showEntry(row) {
+  var box = $("entry-text");
+  clear(box);
+  $("btn-done").disabled = !row;
+  $("entry-kind").textContent = row ? KIND_NAMES[row.kind] + (row.done ? ", done " + row.done_on : "") : "No entry marked";
+  $("done-name").textContent = row && row.done ? "Reopen" : "Done";
+  if (!row) return;
+  box.appendChild(el("h2", { text: row.text }));
+  var facts = el("ul");
+  [["Owner", row.owner || "not named"], ["Due", row.due || "not given"], ["Topic", row.topic],
+   ["In the wiki for", row.age_days + (row.age_days === 1 ? " day" : " days")]].forEach(function (pair) {
+    facts.appendChild(el("li", {}, el("strong", { text: pair[0] + ": " }), document.createTextNode(pair[1])));
+  });
+  var source = el("li", {}, el("strong", { text: "Source: " }));
+  if (row.link) source.appendChild(el("a", { href: "#/wiki/" + encodeURIComponent(row.link), text: row.link }));
+  else source.appendChild(document.createTextNode(row.doc));
+  facts.appendChild(source);
+  box.appendChild(facts);
+}
+function loadLedger(keep) {
+  return api("/api/ledger").then(function (rows) {
+    var topic = state.selected, shown = rows.filter(function (row) {
+      return (state.showDone || !row.done) && (!topic || row.topic === topic);
+    });
+    shown.forEach(function (row) { row.key = row.id; });
+    var open = rows.filter(function (row) { return !row.done && (!topic || row.topic === topic); }).length;
+    $("ledger-head").textContent = "Ledger" + (topic ? " of " + topic : "") + ": " + open + " open";
+    $("all-name").textContent = state.showDone ? "Hide done" : "Show done";
+    $("ledger")._onActive = showEntry;
+    $("ledger")._enterOnly = true;
+    fillList($("ledger"), shown, function (row) {
+      var who = [row.owner, row.due].filter(Boolean).join(", ");
+      return el("div", { title: row.text },
+                el("span", { "class": "tag " + (row.done ? "ok" : row.age_days > 7 ? "bad" : "wait"),
+                             text: row.done ? "done" : row.kind.toLowerCase() }),
+                el("span", { "class": "rest", text: row.text }),
+                el("span", { "class": "tag", text: who || (row.age_days + "d") }));
+    }, function (row) { if (row.link) go("wiki", row.link); }, keep || "",
+       topic ? "Nothing open in this topic." : "Nothing here yet. Entries are taken from notes when they are filed.");
+    if (!shown.length) showEntry(null);
+    fail("");
+  }).catch(function (error) { fail(error.message); });
+}
+function toggleDone() {
+  var row = markedEntry();
+  if (!row) return;
+  api("/api/done", { id: row.id, done: !row.done }).then(function () { loadLedger(row.id); })
+    .catch(function (error) { fail(error.message); });
+}
+function toggleShowDone() { state.showDone = !state.showDone; loadLedger(); }
+$("btn-done").addEventListener("click", toggleDone);
+$("btn-all").addEventListener("click", toggleShowDone);
+$("btn-topic-ledger").addEventListener("click", function () { go("ledger", state.selected); });
 
 /* ── wiki reader ───────────────────────────────────────────────────── */
 function loadPages() {
@@ -749,6 +832,14 @@ var COMMANDS = [
   { id: "go-actions", title: "Go to Actions", keys: "Alt+3", run: function () { go("actions"); } },
   { id: "go-wiki", title: "Go to Wiki: index, filing log, topic and action pages", keys: "Alt+4",
     run: function () { go("wiki"); } },
+  { id: "go-ledger", title: "Go to Ledger: action items, decisions, open questions, risks", keys: "Alt+5",
+    run: function () { go("ledger"); } },
+  { id: "topic-ledger", title: "Topics: show the ledger of the shown topic", keys: "l", when: "topics",
+    ready: function () { return !!state.selected; }, run: function () { go("ledger", state.selected); } },
+  { id: "toggle-done", title: "Ledger: tick the marked entry off, or reopen it", keys: "x", when: "ledger",
+    ready: function () { return !!markedEntry(); }, run: toggleDone },
+  { id: "show-done", title: "Ledger: show or hide entries that are done", keys: "a", when: "ledger",
+    run: toggleShowDone },
   { id: "sync-now", title: "Sync: file everything that is waiting", keys: "s", run: syncNow },
   { id: "move-item", title: "Topics: move the marked item to another topic", keys: "m", when: "topics",
     ready: function () { return !!markedDoc(); }, run: moveItem },

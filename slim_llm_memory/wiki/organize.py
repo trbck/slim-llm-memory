@@ -4,12 +4,12 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime
-from pathlib import Path
 
 from .. import library
 from ..libraries import Library
 from . import WikiError, llms, notes
 from .config import Config
+from . import ingest
 from .ingest import Item
 from .state import State
 
@@ -94,7 +94,7 @@ def file_item(cfg: Config, state: State, lib: Library, item: Item) -> str:
     _store(lib, topic).add({item.doc: item.text})
     state.items[item.doc] = {"hash": item.hash, "topic": topic, "pinned": reason == "set in the note",
                              "reason": reason, "source": item.source, "filed": _now(),
-                             "summary": "", "summary_hash": ""}
+                             "summary": "", "summary_hash": "", "part": item.part, "base": item.note}
     _ensure_topic(state, topic)
     return topic
 
@@ -118,9 +118,9 @@ def remove_item(cfg: Config, state: State, lib: Library, doc: str) -> None:
         _store(lib, record["topic"]).forget(doc)
 
 
-def _body(record: dict, doc: str) -> str:
+def _body(cfg: Config, record: dict, doc: str) -> str:
     try:
-        return notes.split(Path(record["source"]).read_text(encoding="utf-8"))[1]
+        return ingest.body_of(cfg, record)
     except (OSError, UnicodeDecodeError, KeyError):
         raise WikiError(f"cannot read the source of {doc}; run sync first") from None
 
@@ -134,7 +134,7 @@ def move(cfg: Config, state: State, lib: Library, doc: str, topic: str, *, reaso
     target = notes.clean_topic(topic)
     if not target:
         raise WikiError(f"not a usable topic name: {topic!r}")
-    text = _body(record, doc) if text is None else text
+    text = _body(cfg, record, doc) if text is None else text
     _store(lib, record["topic"]).forget(doc)
     _store(lib, target).add({doc: text})
     for name in (record["topic"], target):

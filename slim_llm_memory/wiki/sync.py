@@ -7,10 +7,9 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
-from pathlib import Path
 from typing import Any
 
-from . import ingest, notes, organize, pages
+from . import WikiError, ingest, notes, organize, pages
 from .config import Config
 from .state import State, WikiLock
 
@@ -33,15 +32,19 @@ class Report:
 
 
 def _needs_summary(state: State, doc: str) -> bool:
-    record = state.items[doc]
-    return not record.get("summary") or record.get("summary_hash") != record.get("hash")
+    return pages.needs_summary(state.items[doc])
 
 
-def _source_text(state: State, doc: str) -> "str | None":
+def _source_text(cfg: Config, state: State, doc: str) -> "str | None":
     try:
-        return notes.split(Path(state.items[doc]["source"]).read_text(encoding="utf-8"))[1]
+        return ingest.body_of(cfg, state.items[doc])
     except (OSError, UnicodeDecodeError, KeyError):
         return None
+
+
+def docs_of(state: State, note: str) -> list[str]:
+    """The items a note was filed as: itself, or its parts when it was long."""
+    return sorted(d for d, rec in state.items.items() if d == note or rec.get("base") == note)
 
 
 def plan(cfg: Config) -> Report:
@@ -65,6 +68,7 @@ def _write_pages(cfg: Config, state: State, topics: "set[str] | None", report: R
             report.topics_written += 1
     pages.write_index(cfg, state)
     pages.write_filing(cfg, state)
+    pages.write_ledger(cfg, state)
 
 
 def sync(cfg: Config, *, limit: "int | None" = None, only: "list[str] | None" = None) -> Report:
@@ -78,8 +82,8 @@ def sync(cfg: Config, *, limit: "int | None" = None, only: "list[str] | None" = 
             scan = ingest.scan(cfg, state)
             report.skipped = scan.skipped
             wanted = None if only is None else set(only)
-            new = [i for i in scan.new if wanted is None or i.doc in wanted]
-            changed = [i for i in scan.changed if wanted is None or i.doc in wanted]
+            new = [i for i in scan.new if wanted is None or i.doc in wanted or i.note in wanted]
+            changed = [i for i in scan.changed if wanted is None or i.doc in wanted or i.note in wanted]
             if limit is not None:
                 new, left = new[:max(0, limit)], new[max(0, limit):]
                 report.pending = len(left)
@@ -106,8 +110,9 @@ def sync(cfg: Config, *, limit: "int | None" = None, only: "list[str] | None" = 
                 state.save()
 
             for doc in sorted(state.items):                # left without a summary by an earlier, interrupted run
-                if (wanted is None or doc in wanted) and _needs_summary(state, doc):
-                    text = _source_text(state, doc)
+                note = state.items[doc].get("base") or doc
+                if (wanted is None or doc in wanted or note in wanted) and _needs_summary(state, doc):
+                    text = _source_text(cfg, state, doc)
                     if text is not None and pages.summarize_item(cfg, state, doc, text):
                         report.summarized += 1
                         touched.add(state.items[doc]["topic"])
@@ -150,6 +155,23 @@ def move(cfg: Config, doc: str, topic: str) -> str:
         organize.move(cfg, state, lib, doc, topic)
         return state.items[doc]["topic"]
     return _edit(cfg, "move", change)
+
+
+def set_done(cfg: Config, entry: str, done: bool = True) -> dict[str, Any]:
+    """Tick one ledger entry off, or put it back. No model is asked."""
+    cfg.ensure_dirs()
+    with WikiLock(cfg.index_dir, "done", wait=LOCK_WAIT):
+        state = State.load(cfg.index_dir)
+        row = next((r for r in pages.ledger_rows(cfg, state) if r["id"] == entry), None)
+        if row is None:
+            raise WikiError(f"no such ledger entry: {entry} (ids are in the last column of ledger.md)")
+        if done:
+            state.done[entry] = datetime.now().date().isoformat()
+        else:
+            state.done.pop(entry, None)
+        state.save()
+        pages.write_ledger(cfg, state)
+    return next(r for r in pages.ledger_rows(cfg, state) if r["id"] == entry)
 
 
 def rename(cfg: Config, old: str, new: str) -> int:

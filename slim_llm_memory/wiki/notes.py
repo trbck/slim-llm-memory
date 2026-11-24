@@ -57,6 +57,47 @@ def topic_file(name: str) -> str:
     return name.replace("/", "--")
 
 
+def split_parts(text: str, over: int, size: int) -> list[str]:
+    """A text of more than ``over`` words cut into parts of about ``size`` words, at headings and blank
+    lines where it has them. A shorter text, or ``over <= 0``, comes back whole."""
+    if over <= 0 or size <= 0 or len(text.split()) <= over:
+        return [text]
+    blocks: list[str] = []
+    for block in re.split(r"\n\s*\n", text.strip()):
+        if len(block.split()) <= size:
+            blocks.append(block)
+            continue
+        lines = block.split("\n")                           # one huge paragraph: fall back to lines, then to words
+        if len(lines) == 1:
+            words = block.split()
+            lines = [" ".join(words[i:i + size]) for i in range(0, len(words), size)]
+        held, count = [], 0
+        for line in lines:
+            n = len(line.split())
+            if held and count + n > size:
+                blocks.append("\n".join(held))
+                held, count = [], 0
+            held.append(line)
+            count += n
+        if held:
+            blocks.append("\n".join(held))
+    parts: list[str] = []
+    held, count = [], 0
+    for block in blocks:
+        n = len(block.split())
+        heading = block.lstrip().startswith("#")
+        if held and (count + n > size or (heading and count >= size // 3)):
+            parts.append("\n\n".join(held))
+            held, count = [], 0
+        held.append(block)
+        count += n
+    if held:
+        parts.append("\n\n".join(held))
+    if len(parts) > 1 and len(parts[-1].split()) < size // 4:   # no stub at the end
+        parts[-2:] = ["\n\n".join(parts[-2:])]
+    return parts
+
+
 def text_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 

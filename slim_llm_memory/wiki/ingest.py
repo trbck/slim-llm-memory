@@ -21,6 +21,12 @@ class Item:
     front: dict[str, str]
     hash: str                   # of the whole file, so a frontmatter edit counts as a change
     source: str                 # absolute path, as text
+    part: int = 0               # 1, 2, ... for a part of a long note; 0 for a whole note
+    base: str = ""              # the note's name without the part
+
+    @property
+    def note(self) -> str:
+        return self.base or self.doc
 
 
 @dataclass
@@ -80,12 +86,21 @@ def scan(cfg: Config, state: State) -> Scan:
         if not body.strip():
             out.skipped.append((str(path), "empty"))
             continue
-        item = Item(doc, path, body, front, notes.text_hash(raw), str(path))
-        known = state.items.get(doc)
-        if known is None:
-            out.new.append(item)
-        elif known.get("hash") != item.hash:
-            out.changed.append(item)
+        parts = notes.split_parts(body, cfg.split_over, cfg.split_part)
+        if len(parts) == 1:
+            items = [Item(doc, path, body, front, notes.text_hash(raw), str(path))]
+        else:                                              # each part has its own hash: editing one refiles one
+            present.discard(doc)
+            head = notes.join(front, "")
+            items = [Item(f"{doc}#{n}", path, part, front, notes.text_hash(head + part), str(path), n, doc)
+                     for n, part in enumerate(parts, 1)]
+        for item in items:
+            present.add(item.doc)
+            known = state.items.get(item.doc)
+            if known is None:
+                out.new.append(item)
+            elif known.get("hash") != item.hash:
+                out.changed.append(item)
     for doc in state.items:
         if doc not in present and doc.split("/", 1)[0] not in absent_labels:
             out.removed.append(doc)
@@ -93,6 +108,18 @@ def scan(cfg: Config, state: State) -> Scan:
     out.changed.sort(key=lambda i: i.doc)
     out.removed.sort()
     return out
+
+
+def body_of(cfg: Config, record: dict) -> str:
+    """The text an item was filed with: the note's body, or the one part of it this item stands for."""
+    body = notes.split(Path(record["source"]).read_text(encoding="utf-8"))[1]
+    part = int(record.get("part") or 0)
+    if not part:
+        return body
+    parts = notes.split_parts(body, cfg.split_over, cfg.split_part)
+    if part > len(parts):
+        raise KeyError(part)
+    return parts[part - 1]
 
 
 def save_paste(cfg: Config, text: str, *, title: str = "", source: str = "", topic: str = "") -> Path:
