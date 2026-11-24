@@ -60,6 +60,7 @@ class _Refused(Exception):
 class WikiServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    request_queue_size = 128                               # the default of 5 resets connections in a burst
 
     def __init__(self, cfg: Config, port: int, start_worker: bool) -> None:
         super().__init__(("127.0.0.1", port), _Handler)
@@ -222,8 +223,11 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Security-Policy", CSP)
         if self.close_connection:
             self.send_header("Connection", "close")
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.end_headers()
+            self.wfile.write(body)
+        except ConnectionError:                            # the other side hung up; nothing to tell it
+            self.close_connection = True
 
     def _json(self, status: int, data: Any) -> None:
         self._send(status, json.dumps(data).encode("utf-8"), "application/json")
