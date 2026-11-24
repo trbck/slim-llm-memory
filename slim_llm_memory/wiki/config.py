@@ -63,6 +63,11 @@ k     = 12
 
 [actions.meeting-prep]
 goal  = "Prepare {feature} to be presented at the next meeting"
+
+[actions.daily-digest]
+role  = "Chief of staff"
+goal  = "What came in, what was decided, who has to do what next"
+days  = 1                     # only what was filed in the last day; run it from cron for a morning digest
 '''
 
 
@@ -81,6 +86,7 @@ class Action:
     scope: tuple[str, ...]
     k: int
     model: "str | None"
+    days: "int | None" = None   # only what was filed in the last N days; None means everything
 
 
 @dataclass(frozen=True)
@@ -204,7 +210,10 @@ def load(vault: "str | Path") -> Config:
         k = number(a.get("k", 8), f"[actions.{name}] k", int)
         if k < 1:
             raise WikiError(f"{CONFIG_NAME}: [actions.{name}] k must be at least 1")
-        actions[name] = Action(name=name, goal=a["goal"], role=str(a["role"]) if a.get("role") else None,
+        days = int(number(a["days"], f"[actions.{name}] days", int)) if "days" in a else None
+        if days is not None and days < 1:
+            raise WikiError(f"{CONFIG_NAME}: [actions.{name}] days must be at least 1")
+        actions[name] = Action(name=name, goal=a["goal"], role=str(a["role"]) if a.get("role") else None, days=days,
                                scope=strings(a.get("scope", []), f"[actions.{name}] scope"), k=int(k),
                                model=model(a["model"], f"[actions.{name}] model") if a.get("model") else None)
 

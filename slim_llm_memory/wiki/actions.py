@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import fnmatch
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +14,7 @@ from .state import State, WikiLock
 
 ADHOC = "adhoc"
 MAX_WORDS = 4000
+MAX_RECENT = 40
 LOCK_WAIT = 60.0
 
 ACT_PROMPT = """Goal: {goal}
@@ -45,7 +46,7 @@ def params_of(goal: str) -> list[str]:
 
 
 def list_actions(cfg: Config) -> list[dict[str, Any]]:
-    return [{"name": a.name, "goal": a.goal, "role": a.role, "params": params_of(a.goal)}
+    return [{"name": a.name, "goal": a.goal, "role": a.role, "params": params_of(a.goal), "days": a.days}
             for a in cfg.actions.values()]
 
 
@@ -77,8 +78,11 @@ def _topic_summary(cfg: Config, topic: str) -> str:
 
 def run(cfg: Config, name: "str | None" = None, *, params: "dict[str, str] | None" = None,
         goal: "str | None" = None, role: "str | None" = None, scope: tuple[str, ...] = (),
-        model: "str | None" = None) -> Path:
-    """Run a configured action (``name``) or an ad hoc one (``goal``) and return the page it wrote."""
+        model: "str | None" = None, days: "int | None" = None) -> Path:
+    """Run a configured action (``name``) or an ad hoc one (``goal``) and return the page it wrote.
+    With ``days`` it works only from what was filed in that many days."""
+    if days is not None and days < 1:
+        raise WikiError("days must be at least 1")
     params = dict(params or {})
     if name is not None:
         action = cfg.actions.get(name)
@@ -89,12 +93,12 @@ def run(cfg: Config, name: "str | None" = None, *, params: "dict[str, str] | Non
         except (ValueError, IndexError):
             raise WikiError(f"action '{name}': the goal has a malformed {{placeholder}}") from None
         action = Action(name, filled, role or action.role, tuple(scope) or action.scope, action.k,
-                        model or action.model)
+                        model or action.model, days or action.days)
         used = [params[p] for p in params_of(cfg.actions[name].goal)]
     else:
         if not goal or not goal.strip():
             raise WikiError("give an action name or a --goal")
-        action = Action(ADHOC, goal.strip(), role, tuple(scope), 8, model)
+        action = Action(ADHOC, goal.strip(), role, tuple(scope), 8, model, days)
         used = [notes.slug(goal, 40)]                  # one page per goal, not one per day
     spec = action.model or cfg.models["act"]
 
@@ -107,7 +111,23 @@ def run(cfg: Config, name: "str | None" = None, *, params: "dict[str, str] | Non
             raise WikiError(f"no topic matches {list(action.scope) or 'this wiki'} (topics: {known})")
 
         sources: list[tuple[str, str, str]] = []            # (label in the prompt, text, link on the page)
-        for topic in topics:
+        recent: "set[str] | None" = None
+        if action.days:                                    # a window: the notes of those days, not the topic pages
+            since = (datetime.now() - timedelta(days=action.days)).isoformat(timespec="seconds")
+            found = sorted((d for d, rec in state.items.items() if rec.get("filed", "") >= since
+                            and rec.get("topic") in topics), key=lambda d: state.items[d]["filed"], reverse=True)
+            if not found:
+                raise WikiError(f"nothing was filed in the last {action.days} days in: {', '.join(topics)}")
+            recent = set(found)
+            topics = sorted({state.items[d]["topic"] for d in found})
+            for doc in found[:MAX_RECENT]:
+                rec = state.items[doc]
+                lines = [f"{e['kind']}: {e['text']} (owner: {e.get('owner') or 'not named'}, "
+                         f"due: {e.get('due') or 'not given'})" for e in rec.get("records") or []]
+                sources.append((f"{doc} (topic {rec['topic']}, filed {rec['filed'][:10]})",
+                                " ".join([rec.get("summary") or ""] + lines),
+                                pages.link(cfg, doc, rec.get("source", ""))))
+        for topic in [] if recent is not None else topics:
             summary = _topic_summary(cfg, topic)
             if summary:
                 sources.append((f"topic summary: {topic}", summary,
@@ -118,11 +138,13 @@ def run(cfg: Config, name: "str | None" = None, *, params: "dict[str, str] | Non
                              min_score=cfg.min_score, max_words=MAX_WORDS)
             for hit in result.hits:
                 doc = hit.meta.get("doc", "")
+                if recent is not None and doc not in recent:
+                    continue
                 sources.append((doc, " ".join(hit.text.split()),
                                 pages.link(cfg, doc, state.items.get(doc, {}).get("source", ""))))
         finally:
             lib.close()
-        if not result.hits:
+        if not result.hits and not sources:
             raise WikiError(f"nothing found for this goal in: {', '.join(topics)}")
 
     listing = "\n\n".join(f"[{n}] {label}\n{text}" for n, (label, text, _) in enumerate(sources, 1))

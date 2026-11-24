@@ -97,9 +97,9 @@ async def test_server_registers_tools(cfg):
     pytest.importorskip("mcp")
     names = {t.name for t in await mcp_mod.build_server(cfg).list_tools()}
     assert names == {"wiki_search", "wiki_topics", "wiki_topic", "wiki_actions", "wiki_paste", "wiki_sync", "wiki_run",
-                     "wiki_ledger", "wiki_done"}
+                     "wiki_ledger", "wiki_done", "wiki_changes"}
     names = {t.name for t in await mcp_mod.build_server(cfg, read_only=True).list_tools()}
-    assert names == {"wiki_search", "wiki_topics", "wiki_topic", "wiki_actions", "wiki_ledger"}
+    assert names == {"wiki_search", "wiki_topics", "wiki_topic", "wiki_actions", "wiki_ledger", "wiki_changes"}
 
 
 async def test_server_tool_call_and_readable_error(cfg):

@@ -362,6 +362,14 @@ function store(key, value) {
 
 /* ── state ─────────────────────────────────────────────────────────── */
 var VIEWS = ["inbox", "topics", "actions", "wiki", "ledger"];
+var NEW = [{ path: "new:visit", name: "New since my last visit" }, { path: "new:1", name: "New in the last day" },
+           { path: "new:7", name: "New in the last 7 days" }];
+var lastVisit = Number(store("wiki-visit")) || 0;          // when this page was opened the time before
+store("wiki-visit", String(Date.now()));
+function newMinutes(path) {
+  if (path === "new:visit") return lastVisit ? Math.max(1, Math.ceil((Date.now() - lastVisit) / 60000)) : 10080;
+  return (Number(path.slice(4)) || 1) * 1440;
+}
 var ADHOC = "Your own goal";
 var state = { view: "inbox", selected: "", topics: [], actions: [], openPath: "", lastPaste: null, undoTimer: 0,
               recentTimer: 0, running: "", job: "", raw: false, showDone: false, pages: { topic: "", action: "", wiki: "" } };
@@ -650,6 +658,13 @@ function setOpen(id, path) {
   if (path) link.setAttribute("href", "obsidian://open?path=" + encodeURIComponent(path));
 }
 function showPage(path, where) {
+  if (path.indexOf("new:") === 0) {
+    return api("/api/changes?minutes=" + newMinutes(path)).then(function (page) {
+      setPage(where, page.text); setOpen(where + "-open", "");
+      $("wiki-name").textContent = NEW.filter(function (n) { return n.path === path; }).map(function (n) { return n.name; })[0] || path;
+      fail("");
+    }).catch(function (error) { fail(error.message); });
+  }
   return api("/api/page?path=" + encodeURIComponent(path)).then(function (page) {
     setPage(where, page.text);
     setOpen(where + "-open", page.path);
@@ -767,9 +782,10 @@ $("btn-topic-ledger").addEventListener("click", function () { go("ledger", state
 /* ── wiki reader ───────────────────────────────────────────────────── */
 function loadPages() {
   return api("/api/pages").then(function (rows) {
+    rows = NEW.map(function (n) { return { path: n.path, name: n.name, kind: "new" }; }).concat(rows);
     rows.forEach(function (row) { row.key = row.path; });
     var wanted = state.selected, shown = wanted;
-    if (wanted && wanted.slice(-3) !== ".md") shown = wanted + ".md";
+    if (wanted && wanted.indexOf("new:") !== 0 && wanted.slice(-3) !== ".md") shown = wanted + ".md";
     if (!wanted && rows.length) { wanted = shown = rows[0].path; }
     fillList($("pages"), rows, function (row) {
       return el("div", { title: row.path }, el("span", { "class": "tag", text: row.kind }),
@@ -788,7 +804,7 @@ function currentAction() {
 function loadActions() {
   return api("/api/actions").then(function (rows) {
     rows.unshift({ name: ADHOC, goal: "Type any goal, and a role if you like; the answer is a cited page.",
-                   role: "", params: ["goal", "role"], adhoc: true });
+                   role: "", params: ["goal", "role", "days"], adhoc: true });
     state.actions = rows;
     rows.forEach(function (row) { row.key = row.name; });
     fillList($("actions"), rows, function (row) {
@@ -798,12 +814,14 @@ function loadActions() {
     var action = currentAction(), params = $("action-params");
     clear(params);
     $("action-name").textContent = action ? action.name : "No action selected";
-    $("action-goal").textContent = action ? (action.role ? "As " + action.role + ": " : "") + action.goal : "";
+    $("action-goal").textContent = action ? (action.role ? "As " + action.role + ": " : "") + action.goal
+      + (action.days ? " (only what was filed in the last " + action.days + (action.days === 1 ? " day)" : " days)") : "") : "";
     $("btn-run").disabled = !action || !!state.running;
     if (!state.running) { $("action-note").textContent = ""; }
     (action ? action.params : []).forEach(function (name) {
       var input = el("input", { id: "param-" + name, "data-param": name });
-      var label = action.adhoc && name === "role" ? "role (optional)" : name;
+      var label = !action.adhoc || name === "goal" ? name
+                : name === "role" ? "role (optional)" : "only the last N days (optional)";
       params.appendChild(el("div", { "class": "field" }, el("label", { "for": "param-" + name, text: label }), input));
     });
     fail("");
@@ -815,13 +833,14 @@ function runAction() {
   var params = {}, missing = null;
   document.querySelectorAll("#action-params input").forEach(function (input) {
     params[input.dataset.param] = input.value;
-    var optional = action.adhoc && input.dataset.param === "role";
+    var optional = action.adhoc && input.dataset.param !== "goal";
     if (!input.value.trim() && !missing && !optional) missing = input;
   });
   if (missing) { $("action-note").textContent = "Fill in: " + missing.dataset.param; missing.focus(); return; }
   $("action-note").textContent = "Running… a model call can take a minute or more.";
   $("btn-run").disabled = true;
-  var body = action.adhoc ? { goal: params.goal, role: params.role } : { name: action.name, params: params };
+  var body = action.adhoc ? { goal: params.goal, role: params.role, days: params.days }
+                          : { name: action.name, params: params };
   api("/api/run", body).then(function (started) {
     state.running = started.key;
     waitForRun(started.key);
@@ -868,6 +887,8 @@ var COMMANDS = [
   { id: "go-actions", title: "Go to Actions", keys: "Alt+3", run: function () { go("actions"); } },
   { id: "go-wiki", title: "Go to Wiki: index, filing log, topic and action pages", keys: "Alt+4",
     run: function () { go("wiki"); } },
+  { id: "go-new", title: "Go to what is new since my last visit", keys: "Alt+6",
+    run: function () { go("wiki", "new:visit"); } },
   { id: "go-ledger", title: "Go to Ledger: action items, decisions, open questions, risks", keys: "Alt+5",
     run: function () { go("ledger"); } },
   { id: "topic-ledger", title: "Topics: show the ledger of the shown topic", keys: "l", when: "topics",

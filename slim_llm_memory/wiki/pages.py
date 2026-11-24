@@ -5,7 +5,7 @@ Generated text sits between two marker lines. Whatever the user writes above or 
 from __future__ import annotations
 
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -163,6 +163,38 @@ def ledger_rows(cfg: Config, state: State) -> list[dict[str, Any]]:
                                   "link": _vault_link(cfg, rec.get("source", "")),
                                   "done": key in state.done, "done_on": state.done.get(key, "")})
     return sorted(rows.values(), key=lambda r: (r["done"], KINDS.index(r["kind"]), r["filed"], r["text"]))
+
+
+def changes_text(cfg: Config, state: State, minutes: int) -> str:
+    """What was filed in the last ``minutes``, by topic, and the ledger entries that came with it. No model."""
+    since = (datetime.now() - timedelta(minutes=max(1, minutes))).isoformat(timespec="seconds")
+    docs = sorted((d for d, rec in state.items.items() if rec.get("filed", "") >= since),
+                  key=lambda d: state.items[d]["filed"], reverse=True)
+    span = (f"{minutes} minutes" if minutes < 120 else f"{round(minutes / 60)} hours" if minutes < 2880
+            else f"{round(minutes / 1440)} days")
+    out = [f"# New in the last {span}", ""]
+    if not docs:
+        return "\n".join(out + [f"Nothing was filed since {since.replace('T', ' ')}."])
+    entries = [r for r in ledger_rows(cfg, state) if r["doc"] in set(docs) and not r["done"]]
+    out += [f"{len(docs)} items filed since {since.replace('T', ' ')}; {len(entries)} open ledger entries came with them.", ""]
+    for kind in KINDS:
+        mine = [r for r in entries if r["kind"] == kind]
+        if mine:
+            out += [f"## {KIND_TITLES[kind]}", ""]
+            for r in mine:
+                who = ", ".join(x for x in (r["owner"], r["due"]) if x)
+                out.append(f"- {r['text']}{f' ({who})' if who else ''} — {r['topic']}")
+            out.append("")
+    by_topic: dict[str, list[str]] = {}
+    for doc in docs:
+        by_topic.setdefault(state.items[doc].get("topic", ""), []).append(doc)
+    for topic in sorted(by_topic):
+        out += [f"## Filed in {topic}", ""]
+        for doc in by_topic[topic]:
+            rec = state.items[doc]
+            out.append(f"- {link(cfg, doc, rec.get('source', ''))} — {first_sentence(rec.get('summary') or doc)}")
+        out.append("")
+    return "\n".join(out)
 
 
 def write_ledger(cfg: Config, state: State) -> Path:

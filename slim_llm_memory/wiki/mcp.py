@@ -85,6 +85,9 @@ class WikiTools:
                 and (not topic.strip() or r["topic"] == topic.strip())]
         return {"entries": rows}
 
+    def changes(self, days: float = 1) -> dict[str, Any]:
+        return {"text": pages.changes_text(self.cfg, State.load(self.cfg.index_dir), int(days * 1440))}
+
     def done(self, entry: str, done: bool = True) -> dict[str, Any]:
         self._writable()
         return sync.set_done(self.cfg, entry, done)
@@ -96,9 +99,9 @@ class WikiTools:
         return sync.sync(self.cfg, limit=limit).to_dict()
 
     def run(self, action: "str | None" = None, params: "dict[str, str] | None" = None,
-            goal: "str | None" = None, role: "str | None" = None) -> dict[str, Any]:
+            goal: "str | None" = None, role: "str | None" = None, days: "int | None" = None) -> dict[str, Any]:
         self._writable()
-        path: Path = actions.run(self.cfg, action, params=params, goal=goal, role=role)
+        path: Path = actions.run(self.cfg, action, params=params, goal=goal, role=role, days=days)
         return {"path": str(path), "text": path.read_text(encoding="utf-8")}
 
 
@@ -149,6 +152,12 @@ def build_server(cfg: Config, *, read_only: bool = False) -> Any:
     def wiki_ledger(owner: str = "", topic: str = "", include_done: bool = False) -> dict[str, Any]:
         return call(tools.ledger, owner, topic, include_done)
 
+    @server.tool(structured_output=True,
+                 description="What was filed in the last `days` (fractions allowed), by topic, with the open "
+                             "ledger entries that came with it. Markdown; no model is asked.")
+    def wiki_changes(days: float = 1) -> dict[str, Any]:
+        return call(tools.changes, days)
+
     if not read_only:
         @server.tool(structured_output=True,
                      description="Tick a ledger entry off by its id, or reopen it with done=false.")
@@ -169,10 +178,11 @@ def build_server(cfg: Config, *, read_only: bool = False) -> Any:
 
         @server.tool(structured_output=True,
                      description="Run a configured action by name (with `params` for its {placeholders}), or an "
-                                 "ad hoc `goal` with an optional `role`. Writes a cited page into the vault and "
-                                 "returns its path and text.")
+                                 "ad hoc `goal` with an optional `role`. `days` limits it to what was filed in "
+                                 "that many days. Writes a cited page into the vault and returns its path and text.")
         def wiki_run(action: "str | None" = None, params: "dict[str, str] | None" = None,
-                     goal: "str | None" = None, role: "str | None" = None) -> dict[str, Any]:
-            return call(tools.run, action, params, goal, role)
+                     goal: "str | None" = None, role: "str | None" = None,
+                     days: "int | None" = None) -> dict[str, Any]:
+            return call(tools.run, action, params, goal, role, days)
 
     return server

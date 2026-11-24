@@ -28,6 +28,9 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--role", default=None)
     command.add_argument("--scope", action="append", default=[], help="topic glob; repeat for more")
     command.add_argument("--model", default=None)
+    command.add_argument("--days", type=int, default=None, help="only what was filed in the last N days")
+    command = add("new", "what was filed lately, by topic, with the ledger entries that came with it")
+    command.add_argument("--days", type=float, default=1.0)
     command = add("serve", "local page for pasting, reading topics and running actions")
     command.add_argument("--port", type=int, default=8765)
     command = add("mcp", "serve the wiki as MCP tools over stdio")
@@ -68,7 +71,7 @@ def _run(args: argparse.Namespace, extra: list[str]) -> int:
                 raise WikiError(f"cannot read {key!r}; action parameters are given as --name value")
             params[key[2:].replace("-", "_")] = rest.pop(0)
         print(actions.run(cfg, args.action, params=params, goal=args.goal, role=args.role,
-                          scope=tuple(args.scope), model=args.model))
+                          scope=tuple(args.scope), model=args.model, days=args.days))
         return 0
     if args.command == "serve":
         from . import web
@@ -80,6 +83,11 @@ def _run(args: argparse.Namespace, extra: list[str]) -> int:
     if args.command == "mcp":
         from . import mcp as wiki_mcp
         wiki_mcp.build_server(cfg, read_only=args.read_only).run("stdio")
+        return 0
+    if args.command == "new":
+        from . import pages
+        from .state import State
+        print(pages.changes_text(cfg, State.load(cfg.index_dir), int(args.days * 1440)))
         return 0
     if args.command == "ledger":
         from . import pages

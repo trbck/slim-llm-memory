@@ -149,6 +149,11 @@ class WikiServer(ThreadingHTTPServer):
             if not isinstance(goal, str) or not goal.strip():
                 raise _Refused(400, "the goal is empty")
             adhoc = {"goal": goal.strip(), "role": role.strip() if isinstance(role, str) and role.strip() else None}
+            days = str(body.get("days") or "").strip()
+            if days:
+                if not days.isdigit() or int(days) < 1:
+                    raise _Refused(400, "days must be a whole number, 1 or more")
+                adhoc["days"] = int(days)
         elif not isinstance(name, str) or name not in self.cfg.actions or not isinstance(params, dict):
             raise _Refused(400, f"no such action: {name}")
         key = self._start(adhoc["goal"] if adhoc else name, "run")
@@ -293,6 +298,12 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._json(200, actions.list_actions(cfg))
             if url.path == "/api/status":
                 return self._json(200, sync.status(cfg))
+            if url.path == "/api/changes":
+                try:
+                    minutes = int(query.get("minutes", "1440"))
+                except ValueError:
+                    raise _Refused(400, "minutes must be a number") from None
+                return self._json(200, {"text": pages.changes_text(cfg, State.load(cfg.index_dir), minutes)})
             if url.path == "/api/ledger":
                 return self._json(200, pages.ledger_rows(cfg, State.load(cfg.index_dir)))
             if url.path == "/api/pages":
