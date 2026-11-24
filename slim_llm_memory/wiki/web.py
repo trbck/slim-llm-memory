@@ -8,6 +8,8 @@ length of a job and never holds it in between.
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import itertools
 import json
 import queue
@@ -17,11 +19,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from . import WikiError, actions, ingest, notes, pages, sync
+from . import WikiError, actions, ingest, notes, pages, readers, sync
 from .config import Config
 from .state import State
 
-MAX_BODY = 5 * 1024 * 1024
+MAX_BODY = 5 * 1024 * 1024                                 # an uploaded file may be about 3.5 MB: base64 adds a third
 KEEP = 20
 CSP = ("default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; "
        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
@@ -124,6 +126,21 @@ class WikiServer(ThreadingHTTPServer):
         self.jobs.put(("paste", doc))
         return {"doc": doc}
 
+    def upload(self, body: dict[str, Any]) -> dict[str, Any]:
+        name, data = body.get("name"), body.get("data")
+        if not isinstance(name, str) or not isinstance(data, str):
+            raise _Refused(400, "send a file name and its content")
+        try:
+            path = ingest.save_upload(self.cfg, name, base64.b64decode(data, validate=True))
+        except (binascii.Error, ValueError):
+            raise _Refused(400, "the file content did not arrive whole") from None
+        except WikiError as exc:
+            raise _Refused(400, str(exc)) from None
+        doc = f"{ingest.INBOX}/{path.name}"
+        self.recent.add(doc, name, "paste")
+        self.jobs.put(("paste", doc))
+        return {"doc": doc}
+
     def run(self, body: dict[str, Any]) -> dict[str, Any]:
         name, params = body.get("name"), body.get("params") or {}
         adhoc: dict[str, Any] = {}
@@ -203,18 +220,21 @@ class WikiServer(ThreadingHTTPServer):
         cfg, path = self.cfg, Path(raw)
         if raw and not path.is_absolute():
             path = cfg.vault / raw
-            if path.suffix != ".md":                       # a [[wikilink]] leaves the ending out
+            if not path.is_file():                         # a [[wikilink]] leaves the ending out
                 path = path.with_name(path.name + ".md")
-        ok = bool(raw) and path.suffix == ".md" and not notes.inside(cfg.index_dir, path)
-        if ok and not notes.inside(cfg.wiki_dir, path):
-            want = path.resolve()
-            ok = any(Path(rec.get("source", "")).resolve() == want
-                     for rec in State.load(cfg.index_dir).items.values() if rec.get("source"))
-        if not ok:
+        want = path.resolve()
+        filed = bool(raw) and any(Path(rec.get("source", "")).resolve() == want
+                                  for rec in State.load(cfg.index_dir).items.values() if rec.get("source"))
+        page = bool(raw) and path.suffix == ".md" and notes.inside(cfg.wiki_dir, path)
+        if not (filed or page) or notes.inside(cfg.index_dir, path):
             raise _Refused(403, "only wiki pages and filed notes can be read here")
         try:
-            return {"text": path.read_text(encoding="utf-8"), "path": str(path.resolve()), "link": self._rel(path)}
-        except (OSError, UnicodeDecodeError):
+            if path.suffix == ".md":
+                text = path.read_text(encoding="utf-8")
+            else:                                          # a transcript, a mail: show the text it was filed as
+                text = readers.read(path)[1]
+            return {"text": text, "path": str(path.resolve()), "link": self._rel(path)}
+        except (OSError, UnicodeDecodeError, ValueError):
             raise _Refused(404, "no such page") from None
 
 
@@ -304,7 +324,7 @@ class _Handler(BaseHTTPRequestHandler):
             if length < 0:
                 raise _Refused(400, "bad Content-Length")
             if length > MAX_BODY:
-                raise _Refused(413, "more than 5 MB; split the text")
+                raise _Refused(413, "more than 5 MB; split the text or the file")
             try:
                 body = json.loads(self.rfile.read(length).decode("utf-8"))
             except (ValueError, UnicodeDecodeError):
@@ -314,6 +334,8 @@ class _Handler(BaseHTTPRequestHandler):
             path = urlsplit(self.path).path
             if path == "/api/paste":
                 return self._json(200, self.server.paste(body))
+            if path == "/api/upload":
+                return self._json(200, self.server.upload(body))
             if path == "/api/run":
                 return self._json(200, self.server.run(body))
             if path == "/api/sync":

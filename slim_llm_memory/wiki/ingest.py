@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 
-from . import WikiError, notes
+from . import WikiError, notes, readers
 from .config import Config
 from .state import State
 
@@ -69,6 +69,7 @@ def scan(cfg: Config, state: State) -> Scan:
     out = Scan()
     present: set[str] = set()
     absent_labels: set[str] = set()
+    texts: dict[str, str] = {}                             # what each text was first seen as
     for doc, path in _files(cfg):
         if doc is None:
             out.skipped.append((str(path), "missing source"))
@@ -78,17 +79,20 @@ def scan(cfg: Config, state: State) -> Scan:
             continue
         present.add(doc)                                   # seen on disk, readable or not: never "removed"
         try:
-            raw = path.read_text(encoding="utf-8")
-        except (UnicodeDecodeError, OSError):
-            out.skipped.append((str(path), "not text"))
+            front, body, mark = readers.read(path)
+        except (ValueError, OSError) as exc:
+            out.skipped.append((str(path), str(exc) if isinstance(exc, ValueError) else "cannot be read"))
             continue
-        front, body = notes.split(raw)
         if not body.strip():
             out.skipped.append((str(path), "empty"))
             continue
+        same = texts.setdefault(notes.text_hash(" ".join(body.split())), doc)
+        if same != doc and doc not in state.items:         # the same mail forwarded twice, a note saved twice
+            out.skipped.append((str(path), f"same text as {same}"))
+            continue
         parts = notes.split_parts(body, cfg.split_over, cfg.split_part)
         if len(parts) == 1:
-            items = [Item(doc, path, body, front, notes.text_hash(raw), str(path))]
+            items = [Item(doc, path, body, front, mark, str(path))]
         else:                                              # each part has its own hash: editing one refiles one
             present.discard(doc)
             head = notes.join(front, "")
@@ -112,7 +116,10 @@ def scan(cfg: Config, state: State) -> Scan:
 
 def body_of(cfg: Config, record: dict) -> str:
     """The text an item was filed with: the note's body, or the one part of it this item stands for."""
-    body = notes.split(Path(record["source"]).read_text(encoding="utf-8"))[1]
+    try:
+        body = readers.read(Path(record["source"]))[1]
+    except ValueError:
+        raise KeyError(record["source"]) from None
     part = int(record.get("part") or 0)
     if not part:
         return body
@@ -120,6 +127,28 @@ def body_of(cfg: Config, record: dict) -> str:
     if part > len(parts):
         raise KeyError(part)
     return parts[part - 1]
+
+
+def save_upload(cfg: Config, name: str, data: bytes) -> Path:
+    """Put an uploaded file into the inbox under a name of its own. Only the kinds the readers know."""
+    suffix = Path(name).suffix.lower()
+    if suffix not in readers.UPLOADS:
+        raise WikiError(f"cannot read {suffix or 'this kind of'} files; send one of: {', '.join(readers.UPLOADS)}")
+    if not data:
+        raise WikiError("nothing to save: the file is empty")
+    stem = f"{date.today()}-{notes.slug(Path(name).stem)}"
+    cfg.inbox_dir.mkdir(parents=True, exist_ok=True)
+    path, n = cfg.inbox_dir / f"{stem}{suffix}", 1
+    while True:
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            break
+        except FileExistsError:
+            n += 1
+            path = cfg.inbox_dir / f"{stem}-{n}{suffix}"
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+    return path
 
 
 def save_paste(cfg: Config, text: str, *, title: str = "", source: str = "", topic: str = "") -> Path:

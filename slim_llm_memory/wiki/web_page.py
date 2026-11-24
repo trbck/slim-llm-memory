@@ -212,6 +212,13 @@ a.btn { color: inherit; text-decoration: none; }
             <div class="field"><label for="paste-topic">Topic (optional; empty lets the model file it)</label><input id="paste-topic"></div>
             <button class="btn primary" type="submit" id="btn-send">Send <span class="ui-kbd" data-keys="Mod+Enter"></span></button>
           </div>
+          <div class="row">
+            <div class="field">
+              <label for="file-pick">Or add files <span class="ui-kbd">u</span> transcripts (.vtt, .docx), mails (.eml),
+                notes (.md, .txt); dropping them on this page works too</label>
+              <input type="file" id="file-pick" multiple accept=".md,.txt,.vtt,.eml,.docx">
+            </div>
+          </div>
           <div class="note" id="paste-note" role="status"></div>
         </form>
       </div>
@@ -571,6 +578,35 @@ function undoPaste() {
   $("paste-text").focus();
 }
 $("paste-form").addEventListener("submit", function (event) { event.preventDefault(); sendPaste(); });
+function sendFiles(files) {
+  var list = Array.prototype.slice.call(files || []), note = $("paste-note"), sent = 0, bad = [];
+  if (!list.length) return;
+  note.textContent = "Sending " + list.length + (list.length === 1 ? " file…" : " files…");
+  list.forEach(function (file) {
+    var reader = new FileReader();
+    reader.onload = function () {
+      var data = String(reader.result).split(",")[1] || "";
+      api("/api/upload", { name: file.name, data: data }).catch(function (error) {
+        bad.push(file.name + ": " + error.message);
+      }).then(function () {
+        sent += 1;
+        if (sent < list.length) return;
+        note.textContent = bad.length ? "Not saved: " + bad.join("; ")
+                                      : "Saved to the inbox; filing runs in the background.";
+        $("file-pick").value = "";
+        loadRecent();
+      });
+    };
+    reader.onerror = function () { bad.push(file.name + ": cannot be read"); reader.onload(); };
+    reader.readAsDataURL(file);
+  });
+}
+$("file-pick").addEventListener("change", function () { sendFiles($("file-pick").files); });
+document.addEventListener("dragover", function (event) { event.preventDefault(); });
+document.addEventListener("drop", function (event) {
+  event.preventDefault();
+  if (event.dataTransfer && event.dataTransfer.files.length) { go("inbox"); sendFiles(event.dataTransfer.files); }
+});
 
 /* ── topics ────────────────────────────────────────────────────────── */
 function loadTopics() {
@@ -848,6 +884,8 @@ var COMMANDS = [
   { id: "toggle-raw", title: "Switch between the formatted page and its Markdown text", keys: "v", run: toggleRaw },
   { id: "new-paste", title: "Paste: put the cursor in the text box", keys: "n",
     run: function () { go("inbox"); $("paste-text").focus(); } },
+  { id: "add-files", title: "Inbox: add files (transcripts, mails, notes)", keys: "u",
+    run: function () { go("inbox"); $("file-pick").click(); } },
   { id: "send-paste", title: "Paste: send the text", keys: "Mod+Enter", when: "inbox", run: sendPaste },
   { id: "undo-paste", title: "Paste: put the last sent text back", keys: "Mod+Z", when: "inbox",
     ready: function () { return !!state.lastPaste && !$("paste-text").value; }, run: undoPaste },
