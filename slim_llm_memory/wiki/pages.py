@@ -192,13 +192,21 @@ def list_topics(cfg: Config, state: State) -> list[dict[str, Any]]:
     return sorted(rows, key=lambda r: (r["updated"], r["name"]), reverse=True)
 
 
+def _vault_link(cfg: Config, source: str) -> str:
+    """The note's path inside the vault, or nothing for a file kept elsewhere."""
+    if source and notes.inside(cfg.vault, Path(source)):
+        return Path(source).resolve().relative_to(cfg.vault.resolve()).as_posix()
+    return ""
+
+
 def read_topic(cfg: Config, state: State, name: str) -> dict[str, Any]:
     if name not in state.topics and name not in cfg.topics:
         known = ", ".join(sorted(set(state.topics) | set(cfg.topics))) or "none"
         raise KeyError(f"no such topic: {name} (known: {known})")
     path = page_path(cfg, name)
     return {"name": name, "text": _read(path) or "", "path": str(path),
-            "docs": [{"doc": d, "summary": state.items[d].get("summary", "")} for d in state.docs_in(name)]}
+            "docs": [{"doc": d, "summary": state.items[d].get("summary", ""),
+                      "link": _vault_link(cfg, state.items[d].get("source", ""))} for d in state.docs_in(name)]}
 
 
 def write_index(cfg: Config, state: State) -> Path:

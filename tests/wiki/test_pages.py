@@ -175,7 +175,8 @@ def test_listing_helpers(env, fake_llm):
     rows = pages.list_topics(cfg, st)
     assert rows[0]["name"] == "features/checkout" and rows[0]["items"] == 2 and rows[0]["line"] == "Checkout rules."
     t = pages.read_topic(cfg, st, "features/checkout")
-    assert "## Summary" in t["text"] and t["docs"][0] == {"doc": "vault/a.md", "summary": "Summary of vault/a.md. More."}
+    assert "## Summary" in t["text"] and t["docs"][0]["doc"] == "vault/a.md"
+    assert t["docs"][0]["summary"] == "Summary of vault/a.md. More." and "link" in t["docs"][0]
     assert t["path"] == str(cfg.topics_dir / "features--checkout.md")
     with pytest.raises(KeyError, match="features/checkout"):
         pages.read_topic(cfg, st, "nope")

@@ -232,3 +232,86 @@ def test_negative_content_length_is_refused(srv):
     answer = _raw(url, f"POST /api/paste HTTP/1.1\r\nHost: {hostport}\r\nContent-Type: application/json\r\n"
                        f"Content-Length: -1\r\n\r\n".encode())
     assert b" 400 " in answer.split(b"\r\n")[0]
+
+
+# ── sync, hand corrections, ad hoc goals and the wiki reader ───────────────
+def test_sync_route_files_what_is_waiting(srv, vault, fake_llm):
+    url, cfg = srv
+    (vault / "a.md").write_text("The card payment form needs a refund button.")
+    fake_llm.default = BOTH
+    key = httpx.post(f"{url}/api/sync", json={}).json()["key"]
+    wait_until(lambda: row(url, key)["status"] == "done")
+    assert "filed 1" in row(url, key)["detail"]
+    assert State.load(cfg.index_dir).items["vault/a.md"]["topic"] == "features/checkout"
+
+
+def test_move_route_pins_item_in_topic(srv, vault, fake_llm):
+    url, cfg = srv
+    synced(vault, cfg, fake_llm)
+    fake_llm.default = "LINE: L.\n## Summary\ns"
+    key = httpx.post(f"{url}/api/move", json={"doc": "vault/a.md", "topic": "meetings"}).json()["key"]
+    wait_until(lambda: row(url, key)["status"] == "done")
+    record = State.load(cfg.index_dir).items["vault/a.md"]
+    assert record["topic"] == "meetings" and record["pinned"]
+    assert httpx.post(f"{url}/api/move", json={"doc": "vault/none.md", "topic": "meetings"}).status_code == 400
+    assert httpx.post(f"{url}/api/move", json={"doc": "vault/a.md", "topic": " "}).status_code == 400
+
+
+def test_rename_route_moves_every_item(srv, vault, fake_llm):
+    url, cfg = srv
+    synced(vault, cfg, fake_llm)
+    fake_llm.default = "LINE: L.\n## Summary\ns"
+    key = httpx.post(f"{url}/api/rename", json={"old": "meetings", "new": "standups"}).json()["key"]
+    wait_until(lambda: row(url, key)["status"] == "done")
+    assert State.load(cfg.index_dir).items["vault/b.md"]["topic"] == "standups"
+    assert httpx.post(f"{url}/api/rename", json={"old": "nope", "new": "x"}).status_code == 400
+
+
+def test_run_route_takes_an_ad_hoc_goal(srv, vault, fake_llm):
+    url, cfg = srv
+    synced(vault, cfg, fake_llm)
+    key = httpx.post(f"{url}/api/run", json={"goal": "List the risks", "role": "Auditor"}).json()["key"]
+    wait_until(lambda: row(url, key)["status"] == "done")
+    text = Path(row(url, key)["detail"]).read_text()
+    assert "# List the risks" in text and "Auditor" in text
+    assert fake_llm.calls[-1][1] == "You are acting as Auditor."
+    assert httpx.post(f"{url}/api/run", json={"goal": "  "}).status_code == 400
+
+
+def test_pages_route_lists_wiki_pages(srv, vault, fake_llm):
+    url, cfg = srv
+    synced(vault, cfg, fake_llm)
+    rows = httpx.get(f"{url}/api/pages").json()
+    paths = [r["path"] for r in rows]
+    assert paths[:2] == ["_wiki/index.md", "_wiki/filing.md"]
+    assert "_wiki/topics/features--checkout.md" in paths
+    assert {r["kind"] for r in rows} == {"wiki", "topic"}
+
+
+def test_page_route_follows_wikilinks(srv, vault, fake_llm):
+    """A link target is a path inside the vault without ``.md``; filed notes can be read, others cannot."""
+    url, cfg = srv
+    synced(vault, cfg, fake_llm)
+    (vault / "secret.md").write_text("not filed")
+    topic = httpx.get(f"{url}/api/page", params={"path": "_wiki/topics/features--checkout"})
+    assert topic.status_code == 200 and topic.json()["link"] == "_wiki/topics/features--checkout.md"
+    note = httpx.get(f"{url}/api/page", params={"path": "a"})
+    assert note.status_code == 200 and "refund button" in note.json()["text"]
+    assert httpx.get(f"{url}/api/page", params={"path": "secret"}).status_code == 403
+    assert httpx.get(f"{url}/api/page", params={"path": "../../etc/passwd"}).status_code == 403
+    assert httpx.get(f"{url}/api/page", params={"path": "wiki.toml"}).status_code == 403
+
+
+def test_topic_route_names_each_source(srv, vault, fake_llm):
+    url, cfg = srv
+    synced(vault, cfg, fake_llm)
+    docs = httpx.get(f"{url}/api/topic", params={"name": "features/checkout"}).json()["docs"]
+    assert docs[0]["link"] == "a.md"
+
+
+def test_page_has_the_new_commands(srv):
+    url, _ = srv
+    page = httpx.get(url).text
+    for command in ("sync-now", "move-item", "rename-topic", "go-wiki", "toggle-raw"):
+        assert f'id: "{command}"' in page
+    assert "innerHTML" not in page

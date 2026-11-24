@@ -1,4 +1,5 @@
-"""``slim-memory wiki serve``: a local page for pasting material, reading topics and running actions.
+"""``slim-memory wiki serve``: a local page for pasting material, reading the wiki, correcting the
+filing by hand and running actions.
 
 Standard library only. The server listens on 127.0.0.1, answers only requests addressed to that
 name, and takes changes only as JSON from its own page, so another site open in the browser cannot
@@ -82,17 +83,25 @@ class WikiServer(ThreadingHTTPServer):
             job = self.jobs.get()
             if job is None:
                 return
-            key = job[1]
+            kind, key = job[0], job[1]
             try:
-                if job[0] == "paste":
+                if kind == "paste":
                     sync.sync(self.cfg, only=[key])
                     record = State.load(self.cfg.index_dir).items.get(key)
                     if record is None:
                         raise WikiError("saved, but not filed; run `slim-memory wiki sync`")
                     self.recent.set(key, "filed", record["topic"])
+                elif kind == "run":
+                    _, _, name, params, adhoc = job
+                    self.recent.set(key, "done", str(actions.run(self.cfg, name, params=params, **adhoc)))
+                elif kind == "sync":
+                    r = sync.sync(self.cfg)
+                    self.recent.set(key, "done", f"filed {r.filed}, refreshed {r.refreshed}, removed {r.removed}, "
+                                                 f"topic pages written {r.topics_written}")
+                elif kind == "move":
+                    self.recent.set(key, "done", f"{job[2]} → {sync.move(self.cfg, job[2], job[3])}")
                 else:
-                    _, _, name, params = job
-                    self.recent.set(key, "done", str(actions.run(self.cfg, name, params=params)))
+                    self.recent.set(key, "done", f"{sync.rename(self.cfg, job[2], job[3])} items → {job[3]}")
             except WikiError as exc:
                 self.recent.set(key, "failed", str(exc))
             except Exception as exc:                       # the worker must outlive one bad job
@@ -115,21 +124,84 @@ class WikiServer(ThreadingHTTPServer):
 
     def run(self, body: dict[str, Any]) -> dict[str, Any]:
         name, params = body.get("name"), body.get("params") or {}
-        if not isinstance(name, str) or name not in self.cfg.actions or not isinstance(params, dict):
+        adhoc: dict[str, Any] = {}
+        if name is None and "goal" in body:                # a goal typed into the page instead of a configured one
+            goal, role = body.get("goal"), body.get("role")
+            if not isinstance(goal, str) or not goal.strip():
+                raise _Refused(400, "the goal is empty")
+            adhoc = {"goal": goal.strip(), "role": role.strip() if isinstance(role, str) and role.strip() else None}
+        elif not isinstance(name, str) or name not in self.cfg.actions or not isinstance(params, dict):
             raise _Refused(400, f"no such action: {name}")
-        key = f"run-{next(self._run_ids)}"
-        self.recent.add(key, name, "run")
-        self.jobs.put(("run", key, name, {str(k): str(v) for k, v in params.items() if str(v).strip()}))
+        key = self._start(adhoc["goal"] if adhoc else name, "run")
+        self.jobs.put(("run", key, name, {str(k): str(v) for k, v in params.items() if str(v).strip()}, adhoc))
         return {"key": key}
 
-    def page(self, raw: str) -> dict[str, Any]:
-        path = Path(raw)
-        cfg = self.cfg
-        if (not raw or path.suffix != ".md" or not notes.inside(cfg.wiki_dir, path)
-                or notes.inside(cfg.index_dir, path)):
-            raise _Refused(403, "only pages inside the wiki folder can be read here")
+    def _start(self, title: str, kind: str) -> str:
+        key = f"{kind}-{next(self._run_ids)}"
+        self.recent.add(key, title, kind)
+        return key
+
+    def sync_all(self, body: dict[str, Any]) -> dict[str, Any]:
+        key = self._start("Sync", "sync")
+        self.jobs.put(("sync", key))
+        return {"key": key}
+
+    def move(self, body: dict[str, Any]) -> dict[str, Any]:
+        doc, topic = body.get("doc"), body.get("topic")
+        if not isinstance(doc, str) or doc not in State.load(self.cfg.index_dir).items:
+            raise _Refused(400, f"no such item: {doc}")
+        if not isinstance(topic, str) or not notes.clean_topic(topic):
+            raise _Refused(400, "name the topic to move it to")
+        key = self._start(f"Move {doc}", "move")
+        self.jobs.put(("move", key, doc, topic))
+        return {"key": key}
+
+    def rename(self, body: dict[str, Any]) -> dict[str, Any]:
+        old, new = body.get("old"), body.get("new")
+        state = State.load(self.cfg.index_dir)
+        if not isinstance(old, str) or (old not in state.topics and not state.docs_in(old)):
+            raise _Refused(400, f"no such topic: {old}")
+        if not isinstance(new, str) or not notes.clean_topic(new):
+            raise _Refused(400, "give the new name")
+        key = self._start(f"Rename {old}", "rename")
+        self.jobs.put(("rename", key, old, new))
+        return {"key": key}
+
+    def _rel(self, path: Path) -> str:
+        """The path as a link inside the vault; empty for a file that lives elsewhere."""
         try:
-            return {"text": path.read_text(encoding="utf-8"), "path": str(path.resolve())}
+            return path.resolve().relative_to(self.cfg.vault.resolve()).as_posix()
+        except ValueError:
+            return ""
+
+    def page_list(self) -> list[dict[str, str]]:
+        """The pages the wiki wrote: index, filing log, topic pages, then action pages, newest first."""
+        cfg, rows = self.cfg, []
+        found = [(cfg.wiki_dir / "index.md", "wiki", "Index"), (cfg.wiki_dir / "filing.md", "wiki", "Filing log")]
+        found += [(pages.page_path(cfg, t), "topic", t) for t in sorted(State.load(cfg.index_dir).topics)]
+        if cfg.actions_dir.is_dir():
+            found += [(p, "action", p.stem) for p in sorted(cfg.actions_dir.glob("*.md"), reverse=True)]
+        for path, kind, name in found:
+            if path.is_file():
+                rows.append({"name": name, "kind": kind, "path": self._rel(path)})
+        return rows
+
+    def page(self, raw: str) -> dict[str, Any]:
+        """One page of the wiki or one filed note. ``raw`` is a full path or a link inside the vault."""
+        cfg, path = self.cfg, Path(raw)
+        if raw and not path.is_absolute():
+            path = cfg.vault / raw
+            if path.suffix != ".md":                       # a [[wikilink]] leaves the ending out
+                path = path.with_name(path.name + ".md")
+        ok = bool(raw) and path.suffix == ".md" and not notes.inside(cfg.index_dir, path)
+        if ok and not notes.inside(cfg.wiki_dir, path):
+            want = path.resolve()
+            ok = any(Path(rec.get("source", "")).resolve() == want
+                     for rec in State.load(cfg.index_dir).items.values() if rec.get("source"))
+        if not ok:
+            raise _Refused(403, "only wiki pages and filed notes can be read here")
+        try:
+            return {"text": path.read_text(encoding="utf-8"), "path": str(path.resolve()), "link": self._rel(path)}
         except (OSError, UnicodeDecodeError):
             raise _Refused(404, "no such page") from None
 
@@ -186,6 +258,8 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._json(200, actions.list_actions(cfg))
             if url.path == "/api/status":
                 return self._json(200, sync.status(cfg))
+            if url.path == "/api/pages":
+                return self._json(200, self.server.page_list())
             if url.path == "/api/page":
                 return self._json(200, self.server.page(query.get("path", "")))
             raise _Refused(404, "no such route")
@@ -225,6 +299,12 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._json(200, self.server.paste(body))
             if path == "/api/run":
                 return self._json(200, self.server.run(body))
+            if path == "/api/sync":
+                return self._json(200, self.server.sync_all(body))
+            if path == "/api/move":
+                return self._json(200, self.server.move(body))
+            if path == "/api/rename":
+                return self._json(200, self.server.rename(body))
             raise _Refused(404, "no such route")
         except _Refused as exc:
             self._refuse(exc)

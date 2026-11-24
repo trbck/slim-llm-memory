@@ -3,7 +3,8 @@
 It follows the rules of the sibling ``ui`` kit without importing it: the kit's ``--ui-*`` tokens
 (copied by value, light and dark), a fixed frame of regions, every action a command with a visible
 shortcut, a Ctrl/Cmd+K palette that lists the last used commands first, the view and the selection in
-the address bar, no motion, and text from the vault shown through ``textContent`` only.
+the address bar, no motion, and text from the vault shown through ``textContent`` only: pages are
+drawn as headings, lists, tables and links built node by node, never as markup from the vault.
 """
 
 PAGE = r"""<!doctype html>
@@ -137,8 +138,22 @@ a.btn { color: inherit; text-decoration: none; }
 .split { display: grid; grid-template-columns: minmax(220px, 340px) minmax(0, 1fr); gap: 12px; height: 100%; }
 .split > .panel { min-height: 0; display: flex; flex-direction: column; }
 .split .list, .split .body { flex: 1; min-height: 0; overflow: auto; }
-pre.page { margin: 0; padding: 10px; white-space: pre-wrap; overflow-wrap: anywhere;
-           font: 12px/1.5 var(--ui-mono); }
+.md { padding: 10px 14px; line-height: 1.55; overflow-wrap: anywhere; max-width: 84ch; }
+.md h1 { font-size: 18px; margin: 4px 0 8px; }
+.md h2 { font-size: 14px; margin: 14px 0 4px; }
+.md h3 { font-size: 13px; margin: 10px 0 4px; }
+.md p { margin: 0 0 8px; }
+.md ul, .md ol { margin: 0 0 8px; padding-left: 22px; }
+.md code { font: 12px var(--ui-mono); background: var(--ui-raised); padding: 0 4px; border-radius: 3px; }
+.md a { color: var(--ui-accent); }
+.md .scroll { overflow-x: auto; margin: 0 0 8px; }
+.md table { border-collapse: collapse; font-size: 12px; }
+.md th, .md td { border: 1px solid var(--ui-line); padding: 2px 8px; text-align: left; vertical-align: top; }
+.md .front { font: 11px/1.5 var(--ui-mono); color: var(--ui-fg-muted); white-space: pre-wrap;
+             border-bottom: 1px solid var(--ui-line); padding-bottom: 6px; margin-bottom: 8px; }
+.md.raw { white-space: pre-wrap; font: 12px/1.5 var(--ui-mono); max-width: none; }
+.sub { font-size: 12px; margin: 0; padding: 4px 10px; color: var(--ui-fg-muted); font-weight: 600;
+       border-top: 1px solid var(--ui-line); border-bottom: 1px solid var(--ui-line); }
 .bar { display: flex; gap: 10px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--ui-line);
        flex-wrap: wrap; }
 .bar .grow { flex: 1; min-width: 0; }
@@ -168,6 +183,7 @@ pre.page { margin: 0; padding: 10px; white-space: pre-wrap; overflow-wrap: anywh
   <header class="top" data-ui-region="top bar" tabindex="-1">
     <h1>Wiki</h1>
     <span class="grow ui-muted" id="vault"></span>
+    <button class="btn" id="btn-sync" type="button">Sync <span class="ui-kbd">s</span></button>
     <button class="btn" id="btn-palette" type="button">Commands <span class="ui-kbd" data-keys="Mod+K"></span></button>
     <button class="btn hide-narrow" id="btn-keys" type="button">Shortcuts <span class="ui-kbd">?</span></button>
     <button class="btn" id="btn-theme" type="button"><span id="theme-name">Dark</span> <span class="ui-kbd">t</span></button>
@@ -177,6 +193,7 @@ pre.page { margin: 0; padding: 10px; white-space: pre-wrap; overflow-wrap: anywh
     <a href="#/inbox" data-view="inbox">Inbox <span class="ui-kbd">Alt+1</span></a>
     <a href="#/topics" data-view="topics">Topics <span class="ui-kbd">Alt+2</span></a>
     <a href="#/actions" data-view="actions">Actions <span class="ui-kbd">Alt+3</span></a>
+    <a href="#/wiki" data-view="wiki">Wiki <span class="ui-kbd">Alt+4</span></a>
   </nav>
 
   <main class="main" id="main" data-ui-region="content" tabindex="-1">
@@ -211,10 +228,13 @@ pre.page { margin: 0; padding: 10px; white-space: pre-wrap; overflow-wrap: anywh
       <div class="panel">
         <div class="bar">
           <strong class="grow" id="topic-name">No topic selected</strong>
+          <button class="btn" id="btn-rename" type="button" hidden>Rename <span class="ui-kbd">e</span></button>
+          <button class="btn" id="btn-move" type="button" hidden>Move item <span class="ui-kbd">m</span></button>
           <a class="btn" id="topic-open" hidden>Open in Obsidian <span class="ui-kbd">o</span></a>
         </div>
         <div class="body">
-          <pre class="page" id="topic-text"></pre>
+          <div class="md" id="topic-text"></div>
+          <h3 class="sub" id="topic-docs-head" hidden>Items in this topic: Enter opens the note, m moves the marked one</h3>
           <div class="list" id="topic-docs" role="listbox" tabindex="0" aria-label="Items in this topic"></div>
         </div>
       </div>
@@ -237,7 +257,23 @@ pre.page { margin: 0; padding: 10px; white-space: pre-wrap; overflow-wrap: anywh
             <div class="row" id="action-params"></div>
             <div class="note" id="action-note" role="status"></div>
           </div>
-          <pre class="page" id="action-text"></pre>
+          <div class="md" id="action-text"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="view-wiki" class="split" hidden>
+      <div class="panel">
+        <h2>Pages</h2>
+        <div class="list" id="pages" role="listbox" tabindex="0" aria-label="Wiki pages"></div>
+      </div>
+      <div class="panel">
+        <div class="bar">
+          <strong class="grow" id="wiki-name">No page selected</strong>
+          <a class="btn" id="wiki-open" hidden>Open in Obsidian <span class="ui-kbd">o</span></a>
+        </div>
+        <div class="body">
+          <div class="md" id="wiki-text"></div>
         </div>
       </div>
     </section>
@@ -246,6 +282,7 @@ pre.page { margin: 0; padding: 10px; white-space: pre-wrap; overflow-wrap: anywh
   <footer class="status" data-ui-region="status bar" tabindex="-1">
     <span id="st-counts">…</span>
     <span id="st-sync"></span>
+    <span id="st-job" role="status"></span>
     <span class="err" id="st-error" role="alert"></span>
   </footer>
 </div>
@@ -255,6 +292,14 @@ pre.page { margin: 0; padding: 10px; white-space: pre-wrap; overflow-wrap: anywh
     <input id="palette-input" placeholder="Type a command" autocomplete="off" spellcheck="false"
            role="combobox" aria-expanded="true" aria-controls="palette-list">
     <div class="list" id="palette-list" role="listbox" aria-label="Commands"></div>
+  </div>
+</div>
+<div class="veil" id="ask" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="ask-label">
+    <div class="bar"><strong class="grow" id="ask-label"></strong><span class="ui-kbd">Enter</span><span class="ui-kbd">Esc</span></div>
+    <input id="ask-input" autocomplete="off" spellcheck="false" list="ask-topics" aria-labelledby="ask-label">
+    <datalist id="ask-topics"></datalist>
+    <div class="pad ui-muted" id="ask-hint"></div>
   </div>
 </div>
 <div class="veil" id="keys" hidden>
@@ -290,10 +335,13 @@ function store(key, value) {
 }
 
 /* ── state ─────────────────────────────────────────────────────────── */
+var VIEWS = ["inbox", "topics", "actions", "wiki"];
+var ADHOC = "Your own goal";
 var state = { view: "inbox", selected: "", topics: [], actions: [], openPath: "", lastPaste: null, undoTimer: 0,
-              recentTimer: 0, running: "" };
+              recentTimer: 0, running: "", job: "", raw: false, pages: { topic: "", action: "", wiki: "" } };
 
 function fail(message) { $("st-error").textContent = message || ""; }
+function busy(message) { $("st-job").textContent = message || ""; }
 
 function api(path, body) {
   var options = body === undefined ? {} : {
@@ -306,6 +354,90 @@ function api(path, body) {
   });
 }
 
+/* ── one background job at a time: sync, move, rename ──────────────── */
+function startJob(path, body, label, done) {
+  if (state.job) { fail("Wait: another change is still running."); return; }
+  state.job = "starting"; busy(label + "… a model call can take a minute or more."); fail("");
+  api(path, body).then(function (started) { state.job = started.key; watchJob(started.key, label, done); })
+    .catch(function (error) { state.job = ""; busy(""); fail(label + " not started: " + error.message); });
+}
+function watchJob(key, label, done) {
+  api("/api/recent").then(function (rows) {
+    var row = rows.filter(function (r) { return r.key === key; })[0];
+    if (row && row.status === "running") { setTimeout(function () { watchJob(key, label, done); }, 1000); return; }
+    state.job = "";
+    if (!row) { busy(""); return; }
+    if (row.status === "failed") { busy(""); fail(label + " failed: " + row.detail); return; }
+    busy(label + " done: " + row.detail);
+    done(row);
+  }).catch(function (error) { state.job = ""; busy(""); fail(error.message); });
+}
+function syncNow() {
+  startJob("/api/sync", {}, "Sync", function () { refresh(); });
+}
+$("btn-sync").addEventListener("click", syncNow);
+
+/* ── pages: Markdown drawn as nodes; a [[link]] opens in the Wiki view ─ */
+function inline(parent, text) {
+  var re = /\[\[([^\]|]+)(?:\|([^\]]+))?\]\]|`([^`]+)`|\*\*([^*]+)\*\*/g, last = 0, m;
+  while ((m = re.exec(text))) {
+    if (m.index > last) parent.appendChild(document.createTextNode(text.slice(last, m.index)));
+    if (m[1] !== undefined) {
+      var target = m[1].split("#")[0].trim();
+      parent.appendChild(el("a", { href: "#/wiki/" + encodeURIComponent(target), text: (m[2] || m[1]).trim() }));
+    } else if (m[3] !== undefined) parent.appendChild(el("code", { text: m[3] }));
+    else parent.appendChild(el("strong", { text: m[4] }));
+    last = re.lastIndex;
+  }
+  if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
+}
+function renderMarkdown(box, text) {
+  var lines = text.replace(/\r/g, "").split("\n"), i = 0, para = [], list = null, table = null;
+  function flush() {
+    if (para.length) { var p = el("p"); inline(p, para.join(" ")); box.appendChild(p); para = []; }
+    list = null; table = null;
+  }
+  if (lines[0] === "---") {
+    var end = lines.indexOf("---", 1);
+    if (end > 0) { box.appendChild(el("div", { "class": "front", text: lines.slice(1, end).join("\n") })); i = end + 1; }
+  }
+  for (; i < lines.length; i++) {
+    var t = lines[i].trim(), m;
+    if (!t || /^<!--.*-->$/.test(t)) { flush(); continue; }
+    if ((m = /^(#{1,6})\s+(.*)$/.exec(t))) {
+      flush();
+      var h = el("h" + Math.min(m[1].length, 3)); inline(h, m[2]); box.appendChild(h);
+      continue;
+    }
+    if ((m = /^([-*]|\d+[.)])\s+(.*)$/.exec(t))) {
+      var tag = /^\d/.test(m[1]) ? "OL" : "UL";
+      if (!list || list.tagName !== tag) { flush(); list = el(tag.toLowerCase()); box.appendChild(list); }
+      var li = el("li"); inline(li, m[2]); list.appendChild(li);
+      continue;
+    }
+    if (t.charAt(0) === "|") {
+      var cells = t.replace(/^\||\|$/g, "").split("|").map(function (c) { return c.trim(); });
+      if (cells.every(function (c) { return /^:?-+:?$/.test(c); })) continue;
+      if (!table) { flush(); table = el("table"); box.appendChild(el("div", { "class": "scroll" }, table)); }
+      var tr = el("tr"), kind = table.firstChild ? "td" : "th";
+      cells.forEach(function (c) { var cell = el(kind); inline(cell, c); tr.appendChild(cell); });
+      table.appendChild(tr);
+      continue;
+    }
+    if (list || table) flush();
+    para.push(t);
+  }
+  flush();
+}
+function drawPage(where) {
+  var box = $(where + "-text"), text = state.pages[where] || "";
+  clear(box);
+  box.className = state.raw ? "md raw" : "md";
+  if (state.raw) box.textContent = text; else renderMarkdown(box, text);
+}
+function setPage(where, text) { state.pages[where] = text || ""; drawPage(where); }
+function toggleRaw() { state.raw = !state.raw; ["topic", "action", "wiki"].forEach(drawPage); }
+
 /* ── lists: arrow keys, Home, End, Enter ───────────────────────────── */
 function fillList(box, rows, render, onPick, selectedKey, emptyText) {
   clear(box);
@@ -317,7 +449,7 @@ function fillList(box, rows, render, onPick, selectedKey, emptyText) {
     option.id = box.id + "-" + i;
     option.classList.add("opt");
     option.setAttribute("aria-selected", String(row.key === selectedKey));
-    option.addEventListener("click", function () { setActive(box, i); if (onPick) onPick(row); });
+    option.addEventListener("click", function () { setActive(box, i); if (onPick && !box._enterOnly) onPick(row); });
     box.appendChild(option);
   });
   var start = rows.findIndex(function (row) { return row.key === selectedKey; });
@@ -344,7 +476,7 @@ function listKey(event) {
   else return;
   event.preventDefault();
 }
-["recent", "topics", "topic-docs", "actions"].forEach(function (id) { $(id).addEventListener("keydown", listKey); });
+["recent", "topics", "topic-docs", "actions", "pages"].forEach(function (id) { $(id).addEventListener("keydown", listKey); });
 
 /* ── the address bar holds the view and the selection ──────────────── */
 function go(view, selected) {
@@ -353,11 +485,11 @@ function go(view, selected) {
 }
 function route() {
   var parts = location.hash.replace(/^#\/?/, "").split("/");
-  var view = ["inbox", "topics", "actions"].indexOf(parts[0]) >= 0 ? parts[0] : "inbox";
+  var view = VIEWS.indexOf(parts[0]) >= 0 ? parts[0] : "inbox";
   var selected = "";
   try { selected = decodeURIComponent(parts.slice(1).join("/")); } catch (e) {}
   state.view = view; state.selected = selected; state.openPath = "";
-  ["inbox", "topics", "actions"].forEach(function (name) { $("view-" + name).hidden = name !== view; });
+  VIEWS.forEach(function (name) { $("view-" + name).hidden = name !== view; });
   document.querySelectorAll(".nav a").forEach(function (a) {
     if (a.dataset.view === view) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   });
@@ -366,6 +498,7 @@ function route() {
   if (view === "inbox") { loadRecent(); state.recentTimer = setInterval(loadRecent, 5000); }
   if (view === "topics") loadTopics();
   if (view === "actions") loadActions();
+  if (view === "wiki") loadPages();
 }
 window.addEventListener("hashchange", route);
 
@@ -383,7 +516,7 @@ function loadRecent() {
                 el("span", { "class": "rest", text: detail, title: detail }));
     }, function (row) {
       if (row.status === "filed") go("topics", row.detail);
-      if (row.status === "done") { go("actions", row.title); showPage(row.detail, "action"); }
+      if (row.status === "done" && row.kind === "run") go("wiki", row.detail);
     }, "", "Nothing yet. Paste text above and send it.");
     fail("");
   }).catch(function (error) { fail(error.message); });
@@ -428,21 +561,26 @@ function loadTopics() {
                 el("span", { "class": "rest", text: row.line }), el("span", { "class": "tag", text: String(row.items) }));
     }, function (row) { go("topics", row.name); }, state.selected, "No topics yet. Paste something in the Inbox.");
     if (state.selected) return loadTopic(state.selected);
-    $("topic-name").textContent = "No topic selected"; $("topic-text").textContent = "";
-    clear($("topic-docs")); $("topic-open").hidden = true;
+    $("topic-name").textContent = "No topic selected"; setPage("topic", "");
+    clear($("topic-docs")); $("topic-docs")._rows = []; $("topic-open").hidden = true;
+    $("btn-rename").hidden = true; $("btn-move").hidden = true; $("topic-docs-head").hidden = true;
     fail("");
   }).catch(function (error) { fail(error.message); });
 }
 function loadTopic(name) {
   return api("/api/topic?name=" + encodeURIComponent(name)).then(function (topic) {
     $("topic-name").textContent = topic.name;
-    $("topic-text").textContent = topic.text || "This topic has no page yet.";
+    setPage("topic", topic.text || "This topic has no page yet.");
     setOpen("topic-open", topic.text ? topic.path : "");
+    $("btn-rename").hidden = false; $("btn-move").hidden = !topic.docs.length; $("topic-docs-head").hidden = false;
     topic.docs.forEach(function (doc) { doc.key = doc.doc; });
+    $("topic-docs")._enterOnly = true;
     fillList($("topic-docs"), topic.docs, function (doc) {
       return el("div", { title: doc.summary }, el("span", { "class": "name", text: doc.doc }),
                 el("span", { "class": "rest", text: doc.summary }));
-    }, null, "", "No items in this topic.");
+    }, function (doc) {
+      if (doc.link) go("wiki", doc.link); else fail("This item is kept outside the vault: " + doc.doc);
+    }, "", "No items in this topic.");
     fail("");
   }).catch(function (error) { fail(error.message); });
 }
@@ -454,8 +592,73 @@ function setOpen(id, path) {
 }
 function showPage(path, where) {
   return api("/api/page?path=" + encodeURIComponent(path)).then(function (page) {
-    $(where + "-text").textContent = page.text;
+    setPage(where, page.text);
     setOpen(where + "-open", page.path);
+    if (where === "wiki") $("wiki-name").textContent = page.link || page.path;
+    fail("");
+  }).catch(function (error) {
+    if (where === "wiki") { $("wiki-name").textContent = path; setPage("wiki", ""); setOpen("wiki-open", ""); }
+    fail(error.message);
+  });
+}
+
+/* ── hand corrections: a small sheet asks for one name ─────────────── */
+var askDone = null;
+function ask(label, hint, value, done) {
+  lastFocus = document.activeElement;
+  $("ask-label").textContent = label; $("ask-hint").textContent = hint;
+  var options = $("ask-topics");
+  clear(options);
+  state.topics.forEach(function (topic) { options.appendChild(el("option", { value: topic.name })); });
+  askDone = done;
+  $("ask").hidden = false; $("ask-input").value = value || ""; $("ask-input").focus(); $("ask-input").select();
+}
+$("ask-input").addEventListener("keydown", function (event) {
+  if (event.key !== "Enter") return;
+  event.preventDefault();
+  var value = $("ask-input").value.trim(), done = askDone;
+  if (!value) return;
+  closeOverlays();
+  if (done) done(value);
+});
+function markedDoc() {
+  var box = $("topic-docs"), rows = box._rows || [];
+  return state.view === "topics" && state.selected ? rows[box._active || 0] || null : null;
+}
+function moveItem() {
+  var doc = markedDoc();
+  if (!doc) return;
+  ask("Move " + doc.doc + " to which topic?",
+      "An existing topic or a new name. The item stays there: later syncs do not file it again.", "",
+      function (topic) {
+        startJob("/api/move", { doc: doc.doc, topic: topic }, "Move", function () { loadStatus(); route(); });
+      });
+}
+function renameTopic() {
+  var old = state.selected;
+  if (state.view !== "topics" || !old) return;
+  ask("Rename " + old + " to", "If the new name is already a topic, the two are merged.", old, function (name) {
+    if (name === old) return;
+    startJob("/api/rename", { old: old, "new": name }, "Rename", function () { loadStatus(); go("topics"); });
+  });
+}
+$("btn-move").addEventListener("click", moveItem);
+$("btn-rename").addEventListener("click", renameTopic);
+
+/* ── wiki reader ───────────────────────────────────────────────────── */
+function loadPages() {
+  return api("/api/pages").then(function (rows) {
+    rows.forEach(function (row) { row.key = row.path; });
+    var wanted = state.selected, shown = wanted;
+    if (wanted && wanted.slice(-3) !== ".md") shown = wanted + ".md";
+    if (!wanted && rows.length) { wanted = shown = rows[0].path; }
+    fillList($("pages"), rows, function (row) {
+      return el("div", { title: row.path }, el("span", { "class": "tag", text: row.kind }),
+                el("span", { "class": "name", text: row.name }));
+    }, function (row) { go("wiki", row.path); }, shown, "No pages yet. Press s to sync.");
+    if (wanted) return showPage(wanted, "wiki");
+    $("wiki-name").textContent = "No page selected"; setPage("wiki", ""); setOpen("wiki-open", "");
+    fail("");
   }).catch(function (error) { fail(error.message); });
 }
 
@@ -465,6 +668,8 @@ function currentAction() {
 }
 function loadActions() {
   return api("/api/actions").then(function (rows) {
+    rows.unshift({ name: ADHOC, goal: "Type any goal, and a role if you like; the answer is a cited page.",
+                   role: "", params: ["goal", "role"], adhoc: true });
     state.actions = rows;
     rows.forEach(function (row) { row.key = row.name; });
     fillList($("actions"), rows, function (row) {
@@ -479,7 +684,8 @@ function loadActions() {
     if (!state.running) { $("action-note").textContent = ""; }
     (action ? action.params : []).forEach(function (name) {
       var input = el("input", { id: "param-" + name, "data-param": name });
-      params.appendChild(el("div", { "class": "field" }, el("label", { "for": "param-" + name, text: name }), input));
+      var label = action.adhoc && name === "role" ? "role (optional)" : name;
+      params.appendChild(el("div", { "class": "field" }, el("label", { "for": "param-" + name, text: label }), input));
     });
     fail("");
   }).catch(function (error) { fail(error.message); });
@@ -490,12 +696,14 @@ function runAction() {
   var params = {}, missing = null;
   document.querySelectorAll("#action-params input").forEach(function (input) {
     params[input.dataset.param] = input.value;
-    if (!input.value.trim() && !missing) missing = input;
+    var optional = action.adhoc && input.dataset.param === "role";
+    if (!input.value.trim() && !missing && !optional) missing = input;
   });
   if (missing) { $("action-note").textContent = "Fill in: " + missing.dataset.param; missing.focus(); return; }
   $("action-note").textContent = "Running… a model call can take a minute or more.";
   $("btn-run").disabled = true;
-  api("/api/run", { name: action.name, params: params }).then(function (started) {
+  var body = action.adhoc ? { goal: params.goal, role: params.role } : { name: action.name, params: params };
+  api("/api/run", body).then(function (started) {
     state.running = started.key;
     waitForRun(started.key);
   }).catch(function (error) { $("action-note").textContent = "Not started: " + error.message; $("btn-run").disabled = false; });
@@ -539,6 +747,14 @@ var COMMANDS = [
   { id: "go-inbox", title: "Go to Inbox", keys: "Alt+1", run: function () { go("inbox"); } },
   { id: "go-topics", title: "Go to Topics", keys: "Alt+2", run: function () { go("topics"); } },
   { id: "go-actions", title: "Go to Actions", keys: "Alt+3", run: function () { go("actions"); } },
+  { id: "go-wiki", title: "Go to Wiki: index, filing log, topic and action pages", keys: "Alt+4",
+    run: function () { go("wiki"); } },
+  { id: "sync-now", title: "Sync: file everything that is waiting", keys: "s", run: syncNow },
+  { id: "move-item", title: "Topics: move the marked item to another topic", keys: "m", when: "topics",
+    ready: function () { return !!markedDoc(); }, run: moveItem },
+  { id: "rename-topic", title: "Topics: rename or merge the shown topic", keys: "e", when: "topics",
+    ready: function () { return !!state.selected; }, run: renameTopic },
+  { id: "toggle-raw", title: "Switch between the formatted page and its Markdown text", keys: "v", run: toggleRaw },
   { id: "new-paste", title: "Paste: put the cursor in the text box", keys: "n",
     run: function () { go("inbox"); $("paste-text").focus(); } },
   { id: "send-paste", title: "Paste: send the text", keys: "Mod+Enter", when: "inbox", run: sendPaste },
@@ -580,7 +796,7 @@ function typing(target) {
 document.addEventListener("keydown", function (event) {
   if (event.key === "Escape") { if (closeOverlays()) event.preventDefault(); return; }
   if (!$("palette").hidden) { paletteKey(event); return; }
-  if (!$("keys").hidden) return;
+  if (!$("keys").hidden || !$("ask").hidden) return;
   var pressed = keysOf(event), plain = pressed.indexOf("+") < 0 && pressed.length === 1;
   if (plain && typing(event.target)) return;
   for (var i = 0; i < COMMANDS.length; i++) {
@@ -633,12 +849,12 @@ function openKeys() {
   $("keys").hidden = false; $("keys-list").setAttribute("tabindex", "0"); $("keys-list").focus();
 }
 function closeOverlays() {
-  var open = !$("palette").hidden || !$("keys").hidden;
-  $("palette").hidden = true; $("keys").hidden = true;
+  var open = !$("palette").hidden || !$("keys").hidden || !$("ask").hidden;
+  $("palette").hidden = true; $("keys").hidden = true; $("ask").hidden = true;
   if (open && lastFocus && lastFocus.focus) lastFocus.focus();
   return open;
 }
-["palette", "keys"].forEach(function (id) {
+["palette", "keys", "ask"].forEach(function (id) {
   $(id).addEventListener("mousedown", function (event) { if (event.target === $(id)) closeOverlays(); });
 });
 $("btn-palette").addEventListener("click", openPalette);
