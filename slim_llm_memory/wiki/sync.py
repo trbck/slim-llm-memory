@@ -130,7 +130,7 @@ def sync(cfg: Config, *, limit: "int | None" = None, only: "list[str] | None" = 
 
 def status(cfg: Config) -> dict[str, Any]:
     state = State.load(cfg.index_dir)
-    scan = ingest.scan(cfg, state)
+    scan = ingest.scan(cfg, state, text=False)
     return {"vault": str(cfg.vault), "topics": len(pages.list_topics(cfg, state)), "items": len(state.items),
             "pending": len(scan.new) + len(scan.changed), "last_sync": state.last_sync}
 

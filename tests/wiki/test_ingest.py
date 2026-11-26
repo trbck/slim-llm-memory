@@ -231,3 +231,19 @@ def test_scan_leaves_out_wiki_pages_reached_through_links(vault):
     s = ingest.scan(cfg, _state(cfg))
     assert [i.doc for i in s.new] == ["vault/real/n.md"]
     assert s.skipped == [(str(vault / "sub" / "note.md"), "same text as vault/real/n.md")]
+
+
+def test_status_counts_waiting_notes_without_reading_them_again(vault, monkeypatch):
+    from slim_llm_memory.wiki import sync
+    for n in range(3):
+        (vault / f"n{n}.md").write_text(f"note {n}")
+        _age(vault / f"n{n}.md")
+    (vault / "long.md").write_text("\n\n".join(f"## Part {n}\n" + "word " * 400 for n in range(8)))
+    _age(vault / "long.md")
+    cfg = config.load(vault)
+    waiting = len(ingest.scan(cfg, _state(cfg)).new)
+    assert waiting > 4                                     # three notes and the parts of the long one
+    calls = _count_reads(monkeypatch)
+    assert sync.status(cfg)["pending"] == waiting
+    assert calls == []
+    assert [i.text for i in ingest.scan(cfg, _state(cfg)).new if not i.part] == ["note 0", "note 1", "note 2"]

@@ -120,9 +120,10 @@ def _names(doc: str, seen: _Seen) -> list[str]:
     return [doc] if seen.whole else [f"{doc}#{n}" for n in range(1, len(seen.marks) + 1)]
 
 
-def scan(cfg: Config, state: State) -> Scan:
+def scan(cfg: Config, state: State, *, text: bool = True) -> Scan:
     """Unchanged files are told by their time and size and are not read again, so a scan of a vault where
-    nothing happened costs one ``stat`` per file."""
+    nothing happened costs one ``stat`` per file. ``text=False`` is for counting: new and changed items
+    then come without their text, and a file that waits to be filed is not read again either."""
     out = Scan()
     present: set[str] = set()
     absent_labels: set[str] = set()
@@ -139,7 +140,7 @@ def scan(cfg: Config, state: State) -> Scan:
             seen, texts = _look(cfg, path)
             names = _names(doc, seen)
             duplicate = not seen.empty and first.get(seen.same, doc) != doc and doc not in state.items
-            if texts is None and not seen.empty and not duplicate and any(
+            if text and texts is None and not seen.empty and not duplicate and any(
                     state.items.get(d, {}).get("hash") != m for d, m in zip(names, seen.marks)):
                 seen, texts = _look(cfg, path, text=True)  # something to file: now the text is needed
                 names = _names(doc, seen)
@@ -160,8 +161,9 @@ def scan(cfg: Config, state: State) -> Scan:
             known = state.items.get(name)
             if known is not None and known.get("hash") == mark:
                 continue
-            item = (Item(name, path, texts[n], seen.front, mark, str(path)) if seen.whole
-                    else Item(name, path, texts[n], seen.front, mark, str(path), n + 1, doc))
+            body = texts[n] if texts is not None else ""
+            item = (Item(name, path, body, seen.front, mark, str(path)) if seen.whole
+                    else Item(name, path, body, seen.front, mark, str(path), n + 1, doc))
             (out.new if known is None else out.changed).append(item)
     for doc in state.items:
         if doc not in present and doc.split("/", 1)[0] not in absent_labels:
