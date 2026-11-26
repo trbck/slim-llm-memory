@@ -46,6 +46,16 @@ def _files(cfg: Config):
     """Yield ``(doc, path)`` for every candidate file, inbox first. Also yields ``(None, source_path)`` for a
     source folder that is missing."""
     wiki = cfg.wiki_dir.resolve()
+    folders: dict[Path, bool] = {}                         # folder → does it really lie inside the wiki
+
+    def generated(path: Path) -> bool:
+        """A wiki page, also when reached through a link. Resolved once per folder, not once per file."""
+        if path.is_symlink():
+            return notes.inside(wiki, path)
+        if path.parent not in folders:
+            folders[path.parent] = notes.inside(wiki, path.parent)
+        return folders[path.parent]
+
     if cfg.inbox_dir.is_dir():
         for path in sorted(cfg.inbox_dir.iterdir()):
             if path.is_file() and not path.name.startswith("."):
@@ -61,7 +71,7 @@ def _files(cfg: Config):
                     continue
                 seen.add(path)
                 rel = path.relative_to(src.path)
-                if _hidden(rel) or notes.inside(wiki, path):
+                if _hidden(rel) or generated(path):
                     continue
                 yield f"{src.label}/{rel.as_posix()}", path
 

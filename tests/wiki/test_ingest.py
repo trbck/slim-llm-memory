@@ -216,3 +216,18 @@ def test_scan_gives_new_items_their_text_when_the_file_was_seen_before(vault):
     ingest.scan(cfg, _state(cfg))                          # seen, but never filed (as `status` does)
     s = ingest.scan(cfg, _state(cfg))
     assert [(i.doc, i.text, len(i.hash)) for i in s.new] == [("vault/a.md", "alpha", 16)]
+
+
+def test_scan_leaves_out_wiki_pages_reached_through_links(vault):
+    cfg = config.load(vault)
+    cfg.topics_dir.mkdir(parents=True)
+    (cfg.topics_dir / "t.md").write_text("generated")
+    (vault / "real").mkdir()
+    (vault / "real" / "n.md").write_text("a note")
+    (vault / "sub").mkdir()
+    (vault / "sub" / "page.md").symlink_to(cfg.topics_dir / "t.md")     # a link to one page
+    (vault / "sub" / "note.md").symlink_to(vault / "real" / "n.md")     # a link to a note is a note
+    (vault / "pages").symlink_to(cfg.topics_dir, target_is_directory=True)
+    s = ingest.scan(cfg, _state(cfg))
+    assert [i.doc for i in s.new] == ["vault/real/n.md"]
+    assert s.skipped == [(str(vault / "sub" / "note.md"), "same text as vault/real/n.md")]
