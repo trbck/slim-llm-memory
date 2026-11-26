@@ -137,3 +137,82 @@ def test_concurrent_pastes_with_one_title_all_survive(vault):
     assert not errors and len(set(paths)) == 40
     bodies = {p.read_text().rsplit("\n", 1)[-1] for p in cfg.inbox_dir.iterdir()}
     assert bodies == {f"text number {n}" for n in range(40)}
+
+
+def _count_reads(monkeypatch):
+    from slim_llm_memory.wiki import readers
+    calls, real = [], readers.read
+
+    def read(path):
+        calls.append(str(path))
+        return real(path)
+    monkeypatch.setattr(readers, "read", read)
+    return calls
+
+
+def _age(path, seconds=60):
+    import os
+    import time
+    then = time.time() - seconds
+    os.utime(path, (then, then))
+
+
+def _filed(cfg):
+    """A state that knows every item the scan finds, as after a sync."""
+    st = _state(cfg)
+    for it in ingest.scan(cfg, st).new:
+        st.items[it.doc] = {"hash": it.hash, "topic": "t", "source": it.source}
+    return st
+
+
+def test_scan_reads_an_unchanged_file_once(vault, monkeypatch):
+    (vault / "a.md").write_text("alpha")
+    (vault / "long.md").write_text("\n\n".join(f"## Part {n}\n" + "word " * 400 for n in range(8)))
+    (vault / "copy.md").write_text("alpha")
+    for name in ("a.md", "long.md", "copy.md"):
+        _age(vault / name)
+    cfg = config.load(vault)
+    st = _filed(cfg)
+    assert len(st.items) > 2                               # the long note is filed in parts
+    first = ingest.scan(cfg, st)
+    calls = _count_reads(monkeypatch)
+    again = ingest.scan(cfg, st)
+    assert calls == []
+    assert (again.new, again.changed, again.removed) == ([], [], []) == (first.new, first.changed, first.removed)
+    assert again.skipped == first.skipped == [(str(vault / "copy.md"), "same text as vault/a.md")]
+
+
+def test_scan_sees_an_edit_after_an_unchanged_scan(vault, monkeypatch):
+    (vault / "a.md").write_text("alpha")
+    (vault / "b.md").write_text("beta")
+    _age(vault / "a.md")
+    _age(vault / "b.md")
+    cfg = config.load(vault)
+    st = _filed(cfg)
+    ingest.scan(cfg, st)
+    (vault / "a.md").write_text("gamma")                   # same length, written a moment later
+    _age(vault / "a.md", 30)
+    calls = _count_reads(monkeypatch)
+    s = ingest.scan(cfg, st)
+    assert [(i.doc, i.text) for i in s.changed] == [("vault/a.md", "gamma")]
+    assert calls == [str(vault / "a.md")]
+
+
+def test_scan_reads_a_file_that_was_just_written_every_time(vault, monkeypatch):
+    """Two writes in the same clock tick can leave the same time and size: a fresh file is not trusted."""
+    (vault / "a.md").write_text("alpha")
+    cfg = config.load(vault)
+    st = _filed(cfg)
+    ingest.scan(cfg, st)
+    calls = _count_reads(monkeypatch)
+    ingest.scan(cfg, st)
+    assert calls == [str(vault / "a.md")]
+
+
+def test_scan_gives_new_items_their_text_when_the_file_was_seen_before(vault):
+    (vault / "a.md").write_text("alpha")
+    _age(vault / "a.md")
+    cfg = config.load(vault)
+    ingest.scan(cfg, _state(cfg))                          # seen, but never filed (as `status` does)
+    s = ingest.scan(cfg, _state(cfg))
+    assert [(i.doc, i.text, len(i.hash)) for i in s.new] == [("vault/a.md", "alpha", 16)]
