@@ -1,7 +1,6 @@
 """What the wiki remembers between runs (``state.json``) and the lock that keeps two runs apart."""
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import tempfile
@@ -9,10 +8,12 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .. import osfile
 from . import WikiError
 
 STATE_NAME = "state.json"
 LOCK_NAME = "wiki.lock"
+HOLDER = 200                                               # bytes kept for the holder's name
 
 
 class State:
@@ -46,7 +47,7 @@ class State:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump({"items": self.items, "topics": self.topics, "last_sync": self.last_sync,
                        "done": self.done}, f, indent=1)
-        os.replace(tmp, self.index_dir / STATE_NAME)
+        osfile.replace(tmp, self.index_dir / STATE_NAME)
 
     def docs_in(self, topic: str) -> list[str]:
         return sorted(doc for doc, item in self.items.items() if item.get("topic") == topic)
@@ -65,24 +66,26 @@ class WikiLock:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o644)
         deadline = time.monotonic() + self.wait
-        while True:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except OSError:
-                if time.monotonic() >= deadline:
-                    holder = os.pread(fd, 200, 0).decode("utf-8", "replace").strip() or "another process"
-                    os.close(fd)
-                    raise WikiError(f"index is in use by: {holder}") from None
-                time.sleep(min(0.5, max(0.05, self.wait / 4)))
-        os.ftruncate(fd, 0)
-        os.pwrite(fd, f"{os.getpid()} {self.command}".encode(), 0)
+        while not osfile.try_lock(fd):
+            if time.monotonic() >= deadline:
+                os.lseek(fd, 0, os.SEEK_SET)
+                holder = os.read(fd, HOLDER).decode("utf-8", "replace").strip() or "another process"
+                os.close(fd)
+                raise WikiError(f"index is in use by: {holder}")
+            time.sleep(min(0.5, max(0.05, self.wait / 4)))
         self._fd = fd
+        self._name(f"{os.getpid()} {self.command}")
         return self
+
+    def _name(self, holder: str) -> None:
+        """The holder's name in a field of fixed width, so a new name always covers the old one."""
+        assert self._fd is not None
+        os.lseek(self._fd, 0, os.SEEK_SET)
+        os.write(self._fd, holder.encode("utf-8")[:HOLDER].ljust(HOLDER))
 
     def __exit__(self, *exc: object) -> None:
         if self._fd is not None:
-            os.ftruncate(self._fd, 0)
-            fcntl.flock(self._fd, fcntl.LOCK_UN)
+            self._name("")
+            osfile.unlock(self._fd)
             os.close(self._fd)
             self._fd = None

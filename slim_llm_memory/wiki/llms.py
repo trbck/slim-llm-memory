@@ -13,6 +13,7 @@ environment variable named by ``key_env`` and never from the file.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from typing import Any, Callable
 
@@ -21,6 +22,8 @@ from . import WikiError
 # The claude CLI as a plain text-in, text-out model: no tools, no MCP servers, none of the user's hooks
 # or settings (they would be mixed into every summary), and no session file per call.
 CLAUDE_PLAIN = ["--tools", "", "--strict-mcp-config", "--no-session-persistence", "--setting-sources", ""]
+
+WINDOWS = os.name == "nt"
 
 Backend = Callable[[str, "str | None", float], str]
 _registered: dict[str, Backend] = {}
@@ -48,8 +51,11 @@ def known(spec: str, backends: "dict[str, Any] | None" = None) -> bool:
 
 
 def _command(name: str, argv: list[str], prompt: str, timeout: float) -> str:
+    if WINDOWS:                                            # claude.cmd starts only by its full path there
+        argv = [shutil.which(argv[0]) or argv[0], *argv[1:]]
     try:
-        done = subprocess.run(argv, input=prompt, capture_output=True, text=True, timeout=timeout)
+        done = subprocess.run(argv, input=prompt, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=timeout)
     except FileNotFoundError:
         raise LLMError(f"{name}: command not found: {argv[0]}") from None
     except subprocess.TimeoutExpired:

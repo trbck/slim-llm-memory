@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import sys
-import fcntl
 import hashlib
 import json
 import os
@@ -12,7 +11,7 @@ import tempfile
 import time
 
 from .evals import Case, evaluate
-from . import readiness
+from . import osfile, readiness
 from .libraries import library
 from .topics import DEFAULT_OLLAMA
 
@@ -20,7 +19,7 @@ from .topics import DEFAULT_OLLAMA
 def index(lib, topic_name: str, sources: list[str], *, checkpoint_chunks: int = 4) -> dict:
     """Serialize CLI writers before any topic snapshot is loaded."""
     with (lib.path / ".source-index.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        osfile.lock(lock.fileno())
         return _index(lib, topic_name, sources, checkpoint_chunks=checkpoint_chunks)
 
 
@@ -72,7 +71,7 @@ def _index(lib, topic_name: str, sources: list[str], *, checkpoint_chunks: int) 
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
             json.dump(current, stream, sort_keys=True)
-        os.replace(temporary, manifest)
+        osfile.replace(temporary, manifest)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)

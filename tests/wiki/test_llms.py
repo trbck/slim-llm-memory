@@ -87,3 +87,24 @@ def test_config_accepts_command_backend(tmp_path):
     (tmp_path / "wiki.toml").write_text(
         "[models]\nfile='droid'\nsummarize='claude'\nact='ollama:x'\n[backends.droid]\ncmd=['droid','exec','-']\n")
     assert config.load(tmp_path).backends == {"droid": ["droid", "exec", "-"]}
+
+
+def test_command_is_found_by_name_and_speaks_utf8(monkeypatch):
+    """Windows: `claude` is claude.cmd and is found only by its full path; text is cp1252 unless told."""
+    import shutil
+    import subprocess
+    import types
+
+    from slim_llm_memory.wiki import llms
+    seen = {}
+
+    def run(argv, **kw):
+        seen.update(argv=argv, **kw)
+        return types.SimpleNamespace(returncode=0, stdout="Übersicht", stderr="")
+    monkeypatch.setattr(shutil, "which", lambda name: r"C:\npm\tool.cmd" if name == "tool" else None)
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(llms, "WINDOWS", True)
+    assert llms.complete("t", "hi", backends={"t": ["tool", "-x"]}) == "Übersicht"
+    assert seen["argv"] == [r"C:\npm\tool.cmd", "-x"] and seen["encoding"] == "utf-8"
+    llms.complete("n", "hi", backends={"n": ["nope", "-y"]})
+    assert seen["argv"] == ["nope", "-y"]                  # not installed: left as it is, the run reports it

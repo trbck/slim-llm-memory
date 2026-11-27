@@ -218,6 +218,7 @@ def test_scan_gives_new_items_their_text_when_the_file_was_seen_before(vault):
     assert [(i.doc, i.text, len(i.hash)) for i in s.new] == [("vault/a.md", "alpha", 16)]
 
 
+@pytest.mark.skipif(__import__("os").name == "nt", reason="making links needs admin rights on Windows")
 def test_scan_leaves_out_wiki_pages_reached_through_links(vault):
     cfg = config.load(vault)
     cfg.topics_dir.mkdir(parents=True)

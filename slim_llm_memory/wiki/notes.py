@@ -7,6 +7,7 @@ import re
 import tempfile
 from pathlib import Path
 
+from .. import osfile
 from . import WikiError
 
 FENCE = "---"
@@ -120,7 +121,7 @@ def write(cfg, path: Path, text: str) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
-        os.replace(tmp, path)
+        osfile.replace(tmp, path)
     except BaseException:
         if os.path.exists(tmp):
             os.unlink(tmp)
