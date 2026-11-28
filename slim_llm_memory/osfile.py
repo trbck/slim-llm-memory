@@ -1,4 +1,4 @@
-"""The two file operations that differ between POSIX and Windows: an exclusive lock, and replacing a file.
+"""The file operations that differ between POSIX and Windows: an exclusive lock, replacing a file, syncing a folder.
 
 POSIX locks the whole file with ``flock``. Windows locks a byte range, and nobody else may read a locked
 byte, so the lock sits on one byte far past anything the file holds and its text stays readable.
@@ -47,6 +47,17 @@ def unlock(fd: int) -> None:
             msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
     except OSError:
         pass
+
+
+def sync_dir(path: str | os.PathLike[str]) -> None:
+    """Make a rename inside ``path`` durable. Windows cannot open a folder to sync it; nothing is done there."""
+    if os.name == "nt":
+        return
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:

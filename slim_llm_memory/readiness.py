@@ -7,6 +7,8 @@ from pathlib import Path
 import tempfile
 import uuid
 
+from . import osfile
+
 STATE_FILE = ".checkpoint-state.json"
 _UNSET = object()
 
@@ -47,11 +49,7 @@ def _save(path: Path, pending: dict) -> None:
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path / STATE_FILE)
-        directory = os.open(path, os.O_RDONLY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
+        osfile.sync_dir(path)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)

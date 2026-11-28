@@ -39,6 +39,8 @@ from typing import Any, Iterable
 
 import numpy as np
 
+from . import osfile
+
 logger = logging.getLogger(__name__)
 
 _COMPACT_THRESHOLD = 0.20  # rewrite when >20% of items are tombstones
@@ -70,39 +72,24 @@ class StoreError(RuntimeError):
 # ─── lock ────────────────────────────────────────────────────────────────
 
 class _DirLock:
-    """Best-effort exclusive lock on a directory using fcntl.flock.
-
-    On non-posix platforms we silently no-op and trust the user not to
-    run concurrent writers.
-    """
+    """Exclusive lock on a directory: one writer at a time, on POSIX and on Windows."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
         self._fd: int | None = None
 
     def acquire(self) -> None:
-        try:
-            import fcntl
-        except ImportError:
-            logger.warning("fcntl unavailable — store lock is a no-op on this platform")
-            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
-        try:
-            fcntl.flock(self._fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
+        if not osfile.try_lock(self._fd):
             os.close(self._fd)
             self._fd = None
-            raise StoreError(f"another writer holds the lock: {self.path}") from exc
+            raise StoreError(f"another writer holds the lock: {self.path}")
 
     def release(self) -> None:
         if self._fd is None:
             return
-        try:
-            import fcntl
-            fcntl.flock(self._fd, fcntl.LOCK_UN)
-        except Exception:
-            pass
+        osfile.unlock(self._fd)
         try:
             os.close(self._fd)
         except OSError:
@@ -333,7 +320,7 @@ class Store:
 
         np.save(vectors_p, self.vectors.astype(np.float32, copy=False))
         # np.save buffers internally; force fsync for durability.
-        with vectors_p.open("rb") as fh:
+        with vectors_p.open("rb+") as fh:                  # Windows syncs only a file open for writing
             os.fsync(fh.fileno())
 
         # Atomically replace the manifest. This is the commit point.

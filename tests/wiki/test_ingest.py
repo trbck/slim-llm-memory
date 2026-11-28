@@ -76,7 +76,8 @@ def test_missing_source_is_reported(vault):
     st = _state(cfg)
     st.items = {"place/x.md": {"hash": "h", "topic": "t"}}
     s = ingest.scan(cfg, st)
-    assert ("/no/such/place", "missing source") in s.skipped and s.removed == []
+    assert (str(cfg.sources[-1].path), "missing source") in s.skipped and s.removed == []
+    assert cfg.sources[-1].path.name == "place"
 
 
 def test_frontmatter_topic_is_carried(vault):
