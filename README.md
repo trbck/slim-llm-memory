@@ -353,7 +353,8 @@ parallel = 4                  # model calls at a time for summaries and topic pa
   `wiki_changes`, `wiki_paste`, `wiki_sync`, `wiki_run`, `wiki_theme`, `wiki_done`. `--read-only`
   leaves out the last five. Needs `pip install "slim-llm-memory[mcp]"`.
 
-Linux and macOS. Python 3.11+, or 3.10 with `pip install tomli`.
+Linux, macOS and Windows; the test suite runs on Linux and Windows on every change. Python 3.11+, or
+3.10 with `pip install tomli`.
 
 ## Low-level API
 

@@ -16,6 +16,8 @@
   40.9 s → 21.4 s at 4).
 - The file lock, file replace and model commands no longer need POSIX (`slim_llm_memory.osfile`);
   `slim-memory` used to fail on import where `fcntl` does not exist.
+- Windows: the store syncs and locks there too (the writer lock used to be a no-op), and the tests run
+  on `windows-latest` in CI.
 - Checkpointed indexing (`Topic.add(checkpoint_chunks=...)`) and a readiness gate that keeps retrieval
   off a store whose index run has not finished.
 
