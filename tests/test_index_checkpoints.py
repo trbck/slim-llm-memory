@@ -1,11 +1,10 @@
 """Interrupted large documents resume from durable real embedding batches."""
 import pytest
-import fcntl
 import subprocess
 import sys
 import time
 
-from slim_llm_memory import library
+from slim_llm_memory import library, osfile
 from slim_llm_memory.embed import Embedder
 
 
@@ -74,14 +73,14 @@ def test_cli_waits_for_writer_before_loading_topic_snapshot(tmp_path):
     ready = tmp_path / "ready"
     program = '''import sys
 from pathlib import Path
-from slim_llm_memory import library
+from slim_llm_memory import library, osfile
 from slim_llm_memory.cli import index
 with library(sys.argv[1], embedder="noop:64") as lib:
     Path(sys.argv[3]).write_text("ready")
     index(lib, "test", [sys.argv[2]])
 '''
     with (root / ".source-index.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        osfile.lock(lock.fileno())
         child = subprocess.Popen([sys.executable, "-c", program, str(root), str(source), str(ready)],
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
@@ -93,7 +92,7 @@ with library(sys.argv[1], embedder="noop:64") as lib:
                 child.wait(timeout=.3)
             with library(root, embedder="noop:64") as lib:
                 lib.topic("test").add({"first.md": "first document"})
-            fcntl.flock(lock, fcntl.LOCK_UN)
+            osfile.unlock(lock.fileno())
             out, err = child.communicate(timeout=10)
             assert child.returncode == 0, out + err
         finally:

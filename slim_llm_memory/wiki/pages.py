@@ -133,14 +133,22 @@ def needs_summary(record: dict) -> bool:
             or "records" not in record)
 
 
-def summarize_item(cfg: Config, state: State, doc: str, text: str) -> bool:
-    record = state.items[doc]
-    if not needs_summary(record):
-        return False
+def ask_item(cfg: Config, doc: str, text: str) -> str:
+    """The model's answer for one item. Touches no state, so several can be asked at a time."""
     prompt = ITEM_PROMPT.format(doc=doc, text=" ".join(text.split()[:ITEM_WORDS]))
-    answer = llms.complete(cfg.models["summarize"], prompt, backends=cfg.backends)
+    return llms.complete(cfg.models["summarize"], prompt, backends=cfg.backends)
+
+
+def keep_item(state: State, doc: str, answer: str) -> None:
+    record = state.items[doc]
     record["summary"], record["records"] = parse_item(answer)
     record["summary_hash"] = record.get("hash", "")
+
+
+def summarize_item(cfg: Config, state: State, doc: str, text: str) -> bool:
+    if not needs_summary(state.items[doc]):
+        return False
+    keep_item(state, doc, ask_item(cfg, doc, text))
     return True
 
 
@@ -271,19 +279,37 @@ def _shape(answer: str) -> tuple[str, str]:
 
 def write_topic(cfg: Config, state: State, topic: str) -> bool:
     """(Re)write a topic page when its items changed. Returns True when the model was asked."""
+    prompt = topic_prompt(cfg, state, topic)
+    if prompt is None:
+        return False
+    keep_topic(cfg, state, topic, ask_topic(cfg, prompt))
+    return True
+
+
+def topic_prompt(cfg: Config, state: State, topic: str) -> "str | None":
+    """What to ask the model for this topic's page, or None when the page needs no rewrite. A topic
+    without items loses its page here."""
     path = page_path(cfg, topic)
-    docs = state.docs_in(topic)
-    if not docs:
+    if not state.docs_in(topic):
         old = _read(path)
         if old is not None and not has_user_text(old):
             path.unlink()                                  # nothing of the user's in it
         if topic not in cfg.topics:
             state.topics.pop(topic, None)
-        return False
+        return None
     if not topic_stale(cfg, state, topic):
-        return False
-    prompt = TOPIC_PROMPT.format(topic=topic, summaries=_summaries(cfg, state, topic))
-    line, body = _shape(llms.complete(cfg.models["summarize"], prompt, backends=cfg.backends))
+        return None
+    return TOPIC_PROMPT.format(topic=topic, summaries=_summaries(cfg, state, topic))
+
+
+def ask_topic(cfg: Config, prompt: str) -> str:
+    return llms.complete(cfg.models["summarize"], prompt, backends=cfg.backends)
+
+
+def keep_topic(cfg: Config, state: State, topic: str, answer: str) -> None:
+    path = page_path(cfg, topic)
+    docs = state.docs_in(topic)
+    line, body = _shape(answer)
     sources = "\n".join(
         f"- {link(cfg, doc, state.items[doc].get('source', ''))} — {first_sentence(state.items[doc].get('summary') or doc)}"
         for doc in docs)
@@ -293,7 +319,6 @@ def write_topic(cfg: Config, state: State, topic: str) -> bool:
     notes.write(cfg, path, merge_generated(_read(path), front, generated))
     state.topics.setdefault(topic, {})
     state.topics[topic].update(line=line, page_hash=_fingerprint(state, topic), updated=now)
-    return True
 
 
 def list_topics(cfg: Config, state: State) -> list[dict[str, Any]]:

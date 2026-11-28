@@ -33,6 +33,9 @@ act       = "claude"          # default for actions
 embedder  = "ollama:nomic-embed-text"
 min_score = 0.3
 
+[sync]
+parallel = 4                  # summaries and topic pages asked from the model at a time; filing stays one by one
+
 # A long note (a meeting transcript, a mail thread) is filed in parts, so each part can go to its own
 # topic. `over = 0` files every note whole.
 # [split]
@@ -136,6 +139,7 @@ class Config:
     split_over: int = 600       # a note of more words than this is filed in parts, each into its own topic
     split_part: int = 350       # about how many words one part holds
     themes: dict[str, Theme] = field(default_factory=dict)
+    parallel: int = 1           # how many summaries and topic pages are asked from the model at a time
 
     @property
     def wiki_dir(self) -> Path:
@@ -290,8 +294,11 @@ def load(vault: "str | Path") -> Config:
     split_part = int(number(split.get("part", 350), "[split] part", int))
     if split_over > 0 and split_part < 20:
         raise WikiError(f"{CONFIG_NAME}: [split] part must be at least 20 words")
+    parallel = int(number(table(raw.get("sync"), "[sync]").get("parallel", 1), "[sync] parallel", int))
+    if not 1 <= parallel <= 16:
+        raise WikiError(f"{CONFIG_NAME}: [sync] parallel must be between 1 and 16")
     return Config(vault=vault, models=models, backends=backends, topics=seeds, split_over=split_over,
-                  split_part=split_part, themes=themes,
+                  split_part=split_part, themes=themes, parallel=parallel,
                   sources=tuple(sources), actions=actions,
                   embedder=str(index.get("embedder", "ollama:nomic-embed-text")),
                   min_score=float(number(index.get("min_score", 0.3), "[index] min_score", float)),

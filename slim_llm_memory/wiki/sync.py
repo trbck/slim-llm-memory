@@ -5,6 +5,8 @@ and the next run carries on with what is left.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Any
@@ -62,10 +64,63 @@ def plan(cfg: Config) -> Report:
                   llm_calls=len(unfiled) + summaries + len(targets) + (1 if unfiled else 0))
 
 
-def _write_pages(cfg: Config, state: State, topics: "set[str] | None", report: Report) -> None:
-    for topic in sorted(set(state.topics) if topics is None else topics):
-        if pages.write_topic(cfg, state, topic):
-            report.topics_written += 1
+class _Asker:
+    """Model calls that touch no state, ``parallel`` at a time. With one, a call runs where it is asked
+    for, so the calls keep the order they always had. Answers are taken into the state by the caller."""
+
+    def __init__(self, parallel: int) -> None:
+        self._pool = ThreadPoolExecutor(parallel, thread_name_prefix="wiki-ask") if parallel > 1 else None
+        self._waiting: list[tuple[Future, Callable[[str], None]]] = []
+
+    def ask(self, call: Callable[[], str], keep: Callable[[str], None]) -> None:
+        if self._pool is not None:
+            future = self._pool.submit(call)
+        else:
+            future = Future()
+            try:
+                future.set_result(call())
+            except Exception as exc:
+                future.set_exception(exc)
+        self._waiting.append((future, keep))
+
+    def take(self, *, wait: bool = False) -> int:
+        """Keep the answers that have arrived (all of them with ``wait``). Returns how many. When a call
+        failed, the others are kept first and then its error is raised."""
+        kept, failed = 0, None
+        for pair in list(self._waiting):
+            future, keep = pair
+            if not wait and not future.done():
+                continue
+            self._waiting.remove(pair)
+            try:
+                keep(future.result())
+                kept += 1
+            except Exception as exc:
+                failed = failed or exc
+        if failed is not None:
+            raise failed
+        return kept
+
+    def close(self) -> None:
+        if self._pool is not None:
+            self._pool.shutdown(wait=True, cancel_futures=True)
+
+
+def _write_pages(cfg: Config, state: State, topics: "set[str] | None", report: Report,
+                 asker: "_Asker | None" = None) -> None:
+    own = asker is None
+    asker = asker or _Asker(1)
+    try:
+        for topic in sorted(set(state.topics) if topics is None else topics):
+            prompt = pages.topic_prompt(cfg, state, topic)
+            if prompt is not None:
+                asker.ask(lambda prompt=prompt: pages.ask_topic(cfg, prompt),
+                          lambda answer, topic=topic: pages.keep_topic(cfg, state, topic, answer))
+                report.topics_written += asker.take()
+        report.topics_written += asker.take(wait=True)
+    finally:
+        if own:
+            asker.close()
     pages.write_index(cfg, state)
     pages.write_filing(cfg, state)
     pages.write_ledger(cfg, state)
@@ -78,6 +133,18 @@ def sync(cfg: Config, *, limit: "int | None" = None, only: "list[str] | None" = 
     with WikiLock(cfg.index_dir, "sync", wait=LOCK_WAIT):
         state = State.load(cfg.index_dir)
         lib = organize.open_library(cfg)
+        asker = _Asker(cfg.parallel)
+
+        def summarize(doc: str, text: str) -> None:        # the answer comes while filing goes on
+            asker.ask(lambda: pages.ask_item(cfg, doc, text), lambda answer: pages.keep_item(state, doc, answer))
+
+        def settle(*, wait: bool = False) -> None:
+            try:
+                kept = asker.take(wait=wait)
+            finally:
+                state.save()                               # also what arrived before a call failed
+            report.summarized += kept
+
         try:
             scan = ingest.scan(cfg, state)
             report.skipped = scan.skipped
@@ -88,6 +155,7 @@ def sync(cfg: Config, *, limit: "int | None" = None, only: "list[str] | None" = 
                 new, left = new[:max(0, limit)], new[max(0, limit):]
                 report.pending = len(left)
             touched: set[str] = set()
+            asked: set[str] = set()                        # items whose summary is on its way
 
             if wanted is None:
                 for doc in scan.removed:
@@ -105,24 +173,34 @@ def sync(cfg: Config, *, limit: "int | None" = None, only: "list[str] | None" = 
                     touched.add(organize.refresh_item(cfg, state, lib, item))
                     report.refreshed += 1
                 state.save()                               # filed: a later failure must not lose this
-                if pages.summarize_item(cfg, state, item.doc, item.text):
-                    report.summarized += 1
-                state.save()
+                if _needs_summary(state, item.doc):
+                    asked.add(item.doc)
+                    summarize(item.doc, item.text)
+                    settle()
 
             for doc in sorted(state.items):                # left without a summary by an earlier, interrupted run
                 note = state.items[doc].get("base") or doc
-                if (wanted is None or doc in wanted or note in wanted) and _needs_summary(state, doc):
+                if ((wanted is None or doc in wanted or note in wanted) and doc not in asked
+                        and _needs_summary(state, doc)):
                     text = _source_text(cfg, state, doc)
-                    if text is not None and pages.summarize_item(cfg, state, doc, text):
-                        report.summarized += 1
+                    if text is not None:
+                        summarize(doc, text)
                         touched.add(state.items[doc]["topic"])
-                        state.save()
+                        settle()
+            settle(wait=True)
 
-            _write_pages(cfg, state, None if wanted is None else touched, report)
+            _write_pages(cfg, state, None if wanted is None else touched, report, asker)
             state.last_sync = datetime.now().isoformat(timespec="seconds")
             report.llm_calls = report.summarized + report.topics_written + sum(
                 1 for i in new if state.items[i.doc].get("reason") != "set in the note")
+        except Exception:
+            try:                                           # a call failed: keep the answers still on their way,
+                asker.take(wait=True)                      # they are paid for
+            except Exception:
+                pass
+            raise
         finally:
+            asker.close()
             state.save()
             lib.close()
     return report
