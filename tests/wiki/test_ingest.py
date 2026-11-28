@@ -249,3 +249,22 @@ def test_status_counts_waiting_notes_without_reading_them_again(vault, monkeypat
     assert sync.status(cfg)["pending"] == waiting
     assert calls == []
     assert [i.text for i in ingest.scan(cfg, _state(cfg)).new if not i.part] == ["note 0", "note 1", "note 2"]
+
+
+def test_sync_of_one_paste_does_not_read_the_others_that_wait(vault, fake_llm, monkeypatch):
+    from slim_llm_memory.wiki import sync
+    fake_llm.default = '{"topic": "team/a", "reason": "r"}\nLINE: L.\n## Summary\ns'
+    cfg = config.load(vault)
+    paths = [ingest.save_paste(cfg, f"paste number {n} with its own words", title=f"P{n}") for n in range(4)]
+    (vault / "long.md").write_text("\n\n".join(f"## Part {n}\n" + "word " * 400 for n in range(8)))
+    for path in [*paths, vault / "long.md"]:
+        _age(path)
+    ingest.scan(cfg, _state(cfg), text=False)              # seen once, as the status poll does
+    calls = _count_reads(monkeypatch)
+    report = sync.sync(cfg, only=[f"inbox/{paths[2].name}"])
+    assert report.filed == 1 and set(_state(cfg).items) == {f"inbox/{paths[2].name}"}
+    assert set(calls) == {str(paths[2])}
+    calls.clear()
+    assert sync.sync(cfg, only=["vault/long.md"]).filed > 4            # a long note is named by its file
+    assert set(calls) == {str(vault / "long.md")}
+    assert sync.status(cfg)["pending"] == 3

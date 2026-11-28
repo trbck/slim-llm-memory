@@ -120,10 +120,11 @@ def _names(doc: str, seen: _Seen) -> list[str]:
     return [doc] if seen.whole else [f"{doc}#{n}" for n in range(1, len(seen.marks) + 1)]
 
 
-def scan(cfg: Config, state: State, *, text: bool = True) -> Scan:
+def scan(cfg: Config, state: State, *, text: bool | set[str] = True) -> Scan:
     """Unchanged files are told by their time and size and are not read again, so a scan of a vault where
     nothing happened costs one ``stat`` per file. ``text=False`` is for counting: new and changed items
-    then come without their text, and a file that waits to be filed is not read again either."""
+    then come without their text, and a file that waits to be filed is not read again either. A set of
+    item or note names gives the text of those only."""
     out = Scan()
     present: set[str] = set()
     absent_labels: set[str] = set()
@@ -140,7 +141,8 @@ def scan(cfg: Config, state: State, *, text: bool = True) -> Scan:
             seen, texts = _look(cfg, path)
             names = _names(doc, seen)
             duplicate = not seen.empty and first.get(seen.same, doc) != doc and doc not in state.items
-            if text and texts is None and not seen.empty and not duplicate and any(
+            wanted = text if isinstance(text, bool) else doc in text or any(name in text for name in names)
+            if wanted and texts is None and not seen.empty and not duplicate and any(
                     state.items.get(d, {}).get("hash") != m for d, m in zip(names, seen.marks)):
                 seen, texts = _look(cfg, path, text=True)  # something to file: now the text is needed
                 names = _names(doc, seen)

@@ -141,14 +141,17 @@ def sync(cfg: Config, *, limit: "int | None" = None, only: "list[str] | None" = 
         def settle(*, wait: bool = False) -> None:
             try:
                 kept = asker.take(wait=wait)
-            finally:
-                state.save()                               # also what arrived before a call failed
-            report.summarized += kept
+            except Exception:
+                state.save()                               # what arrived before the call that failed
+                raise
+            if kept:
+                report.summarized += kept
+                state.save()
 
         try:
-            scan = ingest.scan(cfg, state)
-            report.skipped = scan.skipped
             wanted = None if only is None else set(only)
+            scan = ingest.scan(cfg, state, text=True if wanted is None else wanted)
+            report.skipped = scan.skipped
             new = [i for i in scan.new if wanted is None or i.doc in wanted or i.note in wanted]
             changed = [i for i in scan.changed if wanted is None or i.doc in wanted or i.note in wanted]
             if limit is not None:

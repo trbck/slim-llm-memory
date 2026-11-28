@@ -69,8 +69,9 @@ a stand-in model that answers at once.
 | `status` while every note still waits to be filed | 7.1 ms | 72 ms |
 | The same two before unchanged files were skipped | 33 ms, 24 ms | 309 ms, 238 ms |
 
-Filing one pasted note costs about 130 to 165 ms beside the model calls, most of it starting the
-stand-in model's process. 200 pastes from 20 clients at once are all accepted in about 3 s and all
+Filing one pasted note while 200 wait costs about 26 ms of the wiki's own work (scan, index, state,
+pages), measured with a model that answers at once inside the process; it was 34 ms before a paste's
+sync stopped reading the other waiting pastes. 200 pastes from 20 clients at once are all accepted in about 3 s and all
 filed; 400 malformed requests are refused and the server keeps answering.
 
 What the model costs. Each new item is one call to file it and one to summarise it, and each topic that
