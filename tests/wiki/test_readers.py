@@ -1,4 +1,5 @@
 """Text files of any kind are filed; transcripts lose their timing lines; duplicates are left out."""
+from pathlib import Path
 import base64
 import threading
 import time
@@ -44,7 +45,7 @@ def test_inbox_text_files_are_filed_and_duplicates_skipped(vault, fake_llm):
     (cfg.inbox_dir / "scan.pdf").write_bytes(b"%PDF-1.4 \xff\xfe")
     report = sync.sync(cfg)
     assert report.filed == 2
-    reasons = dict((p.rsplit("/", 1)[1], why) for p, why in report.skipped)
+    reasons = {Path(p).name: why for p, why in report.skipped}
     assert reasons == {"mail.txt": "same text as inbox/mail-again.txt", "scan.pdf": "not text"}
     assert set(State.load(cfg.index_dir).items) == {"inbox/call.vtt", "inbox/mail-again.txt"}
     assert sync.sync(cfg).filed == 0
