@@ -130,7 +130,8 @@ MCP server (stdio):
     llms.register(name, fn)                          # fn(prompt, system, timeout) -> str; for tests and custom models
 
 wiki.toml: [vault] folder · [models] file, summarize, act · [index] embedder, min_score ·
-[backends.<name>] cmd=[...] · [topics] "<name>" = "<description>" · [[sources]] path, include, label ·
+[backends.<name>] cmd=[...] or url, model, key_env · [topics] "<name>" = "<description>" · [[sources]] path, include, label ·
+[split] over, part · [sync] parallel (model calls at a time for summaries and pages; default 1) ·
 [actions.<name>] goal (may hold {param}), role, scope, k, model.
 Model specs: claude | claude:<model> | ollama:<model> | <backends name> | <registered name>.
 

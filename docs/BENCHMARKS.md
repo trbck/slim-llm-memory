@@ -58,6 +58,36 @@ python examples/02_topic_context.py --fresh               # cold build, question
 python examples/02_topic_context.py --llm llama3.2:3b     # plus a grounded answer
 ```
 
+## Wiki
+
+What the wiki itself costs, without the model. `examples/07_wiki_stress.py` runs the front end against
+a stand-in model that answers at once.
+
+| Step | 200 notes | 2000 notes |
+|---|---|---|
+| Scan when nothing changed (every paste and every status poll pays this) | 6.5 ms | 66 ms |
+| `status` while every note still waits to be filed | 7.1 ms | 72 ms |
+| The same two before unchanged files were skipped | 33 ms, 24 ms | 309 ms, 238 ms |
+
+Filing one pasted note costs about 130 to 165 ms beside the model calls, most of it starting the
+stand-in model's process. 200 pastes from 20 clients at once are all accepted in about 3 s and all
+filed; 400 malformed requests are refused and the server keeps answering.
+
+What the model costs. Each new item is one call to file it and one to summarise it, and each topic that
+changed is one call for its page.
+
+| Run | Model | Time |
+|---|---|---|
+| 5 items (a transcript in 3 parts, a mail, a note): 2 filed, 5 summarised, 1 page | `claude`, one call at a time | 112 s, about 14 s per call |
+| One action page from that wiki | `claude` | about 20 s |
+| The same 5 items | `ollama:qwen2.5:7b-instruct` on the CPU | 3 filed after 25 minutes |
+| First import of 40 notes, model answering in 0.5 s, 81 calls | `parallel = 1` | 40.9 s |
+| | `parallel = 4` | 21.4 s |
+| | `parallel = 8` | 21.5 s |
+
+Parallel calls stop helping at about 4 because filing stays one by one: each choice of topic depends
+on the topics that exist by then.
+
 ## Topic routing
 
 `examples/03_routing_bench.py`: at 500 topics × 200 chunks, searching only the topics whose

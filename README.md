@@ -305,6 +305,9 @@ days  = 1                     # only what was filed in the last day
 [split]                       # optional; these are the defaults
 over = 600                    # a note of more words is filed in parts, each into its own topic
 part = 350
+
+[sync]
+parallel = 4                  # model calls at a time for summaries and topic pages; 1 when left out
 ```
 
 - **Your edits are kept.** Generated text sits between `<!-- wiki:begin -->` and `<!-- wiki:end -->`;
@@ -329,8 +332,14 @@ part = 350
   that came with it, and asks no model. An action with `days = N` works only from those notes. For a
   digest every morning: `0 7 * * 1-5 slim-memory wiki sync --vault ~/vault && slim-memory wiki run
   daily-digest --vault ~/vault` in cron.
-- **Unchanged material costs nothing.** A second `sync` makes no model call and embeds nothing.
-  State is saved after every item, so an interrupted run continues where it stopped.
+- **Unchanged material costs nothing.** A second `sync` makes no model call and embeds nothing, and
+  reads no file that kept its time and size. State is saved after every item, so an interrupted run
+  continues where it stopped.
+- **Speed is the model's speed.** A sync asks the model once to file an item, once to summarise it and
+  once per topic page that changed. With `[sync] parallel = 4` the summaries and pages are asked for
+  four at a time while filing goes on, which about halves a first import. A 7B model on a CPU takes
+  minutes per call; use a hosted model, a company endpoint or a GPU for more than a few notes.
+  Numbers: [docs/BENCHMARKS.md](docs/BENCHMARKS.md#wiki).
 - **`claude` sends note text to Anthropic.** It runs as a plain text model: no tools, no MCP servers,
   none of your Claude Code hooks or settings. An `ollama:` model keeps a job on this machine.
 - **Front end.** Five views: Inbox `Alt+1` (paste, add or drop text files), Topics `Alt+2` (`m` moves an

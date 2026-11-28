@@ -9,6 +9,13 @@
   Models are pluggable per job: `claude` (the CLI), `ollama:<model>`, or any command-line tool.
   Hand edits are kept: text outside the generated block of a page survives, and `topic:` in a note's
   frontmatter decides where it is filed. Standard library only; the package root does not import it.
+- Wiki: long notes are filed in parts; a ledger of action items, decisions, questions and risks;
+  themes; connectors for any command-line model or OpenAI-format endpoint; `.vtt` transcripts.
+- Wiki speed: a scan reads only files whose time or size changed (quiet scan of 2000 notes 309 ms →
+  66 ms), and `[sync] parallel = N` asks for summaries and topic pages N at a time (a 40-note import
+  40.9 s → 21.4 s at 4).
+- The file lock, file replace and model commands no longer need POSIX (`slim_llm_memory.osfile`);
+  `slim-memory` used to fail on import where `fcntl` does not exist.
 - Checkpointed indexing (`Topic.add(checkpoint_chunks=...)`) and a readiness gate that keeps retrieval
   off a store whose index run has not finished.
 
