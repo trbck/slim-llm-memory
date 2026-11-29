@@ -33,15 +33,26 @@ class State:
     @classmethod
     def load(cls, index_dir: Path) -> "State":
         state = cls(index_dir)
+        path = state.index_dir / STATE_NAME
+        for pause in (0.02, 0.05, 0.1, 0.2, None):         # Windows refuses a read while the file is replaced
+            try:
+                text = path.read_text(encoding="utf-8")
+                break
+            except FileNotFoundError:
+                return state
+            except OSError as exc:
+                if pause is None:                          # starting empty here would file every note again
+                    raise WikiError(f"cannot read {path}: {exc}") from None
+                time.sleep(pause)
         try:
-            raw = json.loads((state.index_dir / STATE_NAME).read_text(encoding="utf-8"))
+            raw = json.loads(text)
             state.items = dict(raw.get("items") or {})
             state.topics = dict(raw.get("topics") or {})
             state.last_sync = raw.get("last_sync")
             state.done = dict(raw.get("done") or {})
             state.reopened = dict(raw.get("reopened") or {})
-        except (OSError, ValueError, AttributeError):
-            pass                                        # missing or damaged: the index is a cache, start empty
+        except (ValueError, AttributeError):
+            pass                                        # damaged: the index is a cache, start empty
         return state
 
     def save(self) -> None:

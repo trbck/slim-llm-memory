@@ -74,3 +74,33 @@ def test_lock_names_holder(tmp_path):
                 pass
     with WikiLock(tmp_path, "run", wait=0.1):
         pass
+
+
+def test_a_topic_named_like_a_windows_device_gets_a_usable_file_name():
+    from slim_llm_memory.wiki import notes
+    assert notes.clean_topic("CON") == "con-topic" and notes.clean_topic("meetings/nul") == "meetings/nul-topic"
+    assert notes.clean_topic("console") == "console"
+
+
+def test_state_that_cannot_be_read_for_a_moment_is_read_again_and_never_taken_as_empty(tmp_path, monkeypatch):
+    import pytest
+    from pathlib import Path
+    from slim_llm_memory.wiki import WikiError
+    from slim_llm_memory.wiki.state import State
+    state = State(tmp_path)
+    state.items = {"a": {"hash": "h"}}
+    state.save()
+    real, fails = Path.read_text, [2]
+
+    def read_text(self, *args, **kwargs):
+        if self.name == "state.json" and fails[0]:
+            fails[0] -= 1
+            raise PermissionError("in use")
+        return real(self, *args, **kwargs)
+    monkeypatch.setattr(Path, "read_text", read_text)
+    assert State.load(tmp_path).items == {"a": {"hash": "h"}}
+    fails[0] = 99
+    with pytest.raises(WikiError, match="cannot read"):
+        State.load(tmp_path)
+    fails[0] = 0
+    assert State.load(tmp_path / "nothing-here").items == {}
