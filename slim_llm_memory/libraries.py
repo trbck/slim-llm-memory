@@ -37,6 +37,7 @@ from typing import Any, Iterable
 import numpy as np
 
 from .embed import Embedder
+from . import readiness
 from .index import Hit, _normalise
 from .llm import grounded_answer
 from .rerank import RERANK_MARGIN, Reranker, resolve as resolve_reranker, should_rerank
@@ -261,6 +262,8 @@ class Library:
             wanted = [(i.slug, False) for i in self.topics()]
             if include_archived:
                 wanted += [(i.slug, True) for i in self.topics(archived=True)]
+        for slug, archived in wanted:
+            readiness.require_ready(self._dir(slug, archived))
         return [(self._open_dir(slug, archived), archived) for slug, archived in wanted]
 
     # ─── routing (stage 1: one small centroid array) ──────────────────────
@@ -286,6 +289,7 @@ class Library:
         margin = ROUTE_MARGIN if margin is None else margin
         min_score = ROUTE_MIN_SCORE if min_score is None else min_score
         cands = self._candidates(None, include_archived)
+        checkpoint_epochs = {t.path: readiness.require_ready(t.path) for t, _ in cands}
         if not cands:
             return Route(prompt, [], [], 0.0, 0.0)
         t0 = time.perf_counter()
@@ -293,6 +297,8 @@ class Library:
         t1 = time.perf_counter()
         ranked, chosen = self._route_vec(qv, cands, m, margin, min_score)
         t2 = time.perf_counter()
+        for t, _ in cands:
+            readiness.require_ready(t.path, checkpoint_epochs[t.path])
         return Route(prompt, ranked, [t.name for t, _ in chosen], (t1 - t0) * 1000, (t2 - t1) * 1000)
 
     # ─── exact fan-out over one concatenated array ────────────────────────
@@ -366,14 +372,18 @@ class Library:
         exact), ``r.per_topic_ms`` the per-store time.
         """
         cands = self._candidates(topics, include_archived)
+        checkpoint_epochs = {t.path: readiness.require_ready(t.path) for t, _ in cands}
         rr = resolve_reranker(rerank)
         if rr is not None and rerank_margin is None and rerank == "auto":
             rerank_margin = RERANK_MARGIN
         t0 = time.perf_counter()
-        qv = _normalise(np.asarray(self.embedder.embed([prompt])[0], dtype=np.float32))
+        qv = (np.empty(0, dtype=np.float32) if mode == "keyword" else
+              _normalise(np.asarray(self.embedder.embed([prompt])[0], dtype=np.float32)))
         t1 = time.perf_counter()
         if not cands:
-            return Result(prompt, [], (t1 - t0) * 1000, 0.0, max_words)
+            result = Result(prompt, [], (t1 - t0) * 1000, 0.0, max_words)
+            result.mode = mode
+            return result
 
         if route == "auto":
             total = sum(len(t) for t, _ in cands)
@@ -387,6 +397,8 @@ class Library:
         route_ms = 0.0
         per_topic: dict[str, float] = {}
         rerank_skipped = False
+        if mode == "keyword":
+            use_route = False  # BM25 must search every topic; centroid routing needs embeddings.
         if use_route:
             r0 = time.perf_counter()
             _, chosen = self._route_vec(qv, cands, m, ROUTE_MARGIN, ROUTE_MIN_SCORE)
@@ -405,6 +417,8 @@ class Library:
         r.mode, r.reranked = mode, (rr_used.name if rr_used else None)
         r.rerank_skipped = rerank_skipped
         r.routed, r.routed_of, r.route_ms, r.per_topic_ms = routed, len(cands), route_ms, per_topic
+        for t, _ in cands:
+            readiness.require_ready(t.path, checkpoint_epochs[t.path])
         return r
 
     def _merge(self, qv: np.ndarray, prompt: str, cands: list[tuple[Topic, bool]], k: int, mode: str,
@@ -444,6 +458,7 @@ class Library:
                rerank: "bool | Reranker | None" = None, min_score: float = 0.3, rewrite: bool = False,
                stream: bool = False, refuse_below: "float | None" = None, timeout: float = 600.0):
         """Library-wide ``answer``: retrieve across topics, then one grounded Ollama call. See ``Topic.answer``."""
+        self._candidates(None, False)  # Refuse pending memory before any query rewrite/model call.
         return grounded_answer(self, question, model=model, k=k, mode=mode, rerank=rerank, min_score=min_score,
                                rewrite=rewrite, stream=stream, refuse_below=refuse_below,
                                url=self.ollama_url, timeout=timeout)

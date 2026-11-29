@@ -187,3 +187,114 @@ def test_mcp_module_imports_without_mcp_installed(monkeypatch):
     importlib.reload(m)
     with pytest.raises(ImportError, match=r"\[mcp\]"):
         m.build_server("/tmp/never-created", embedder="noop:8")
+
+
+# Read-only enforcement must survive direct calls and dispatch, not only schema filtering.
+def test_read_only_hides_write_tools(tmp_path):
+    with MemoryTools(tmp_path / "lib", embedder="noop:64", read_only=True) as mem:
+        assert [t["name"] for t in mem.anthropic_tools()] == ["recall", "answer", "topics"]
+        assert [t["function"]["name"] for t in mem.openai_tools()] == ["recall", "answer", "topics"]
+    assert [t["name"] for t in anthropic_tools(read_only=True)] == ["recall", "answer", "topics"]
+    assert [t["function"]["name"] for t in openai_tools(read_only=True)] == ["recall", "answer", "topics"]
+
+
+def test_read_only_remember_raises(tmp_path):
+    with MemoryTools(tmp_path / "lib", embedder="noop:64", read_only=True) as mem:
+        for call in [lambda: mem.remember("t", "x"), lambda: mem.forget("t", "x"),
+                     lambda: mem.dispatch("remember", {"topic": "t", "text": "x"}),
+                     lambda: mem.dispatch("forget", {"topic": "t", "doc": "x"})]:
+            with pytest.raises(PermissionError):
+                call()
+        assert mem.topics() == {"topics": []}
+
+
+@pytest.mark.parametrize("topic_name", [None, "t"])
+def test_recall_uses_mode(tmp_path, topic_name, monkeypatch):
+    with MemoryTools(tmp_path / "lib", embedder="noop:64", mode="keyword") as mem:
+        mem.remember("t", "zebra stripes", name="z")
+        def no_embedding(*args):
+            pytest.fail("keyword retrieval must not call an embedding model")
+        monkeypatch.setattr(mem.lib.embedder, "embed", no_embedding)
+        out = mem.recall("zebra", topic=topic_name)
+        assert out["mode"] == "keyword"
+        assert out["hits"][0]["doc"] == "z"
+        assert mem.answer("quokka", topic=topic_name, refuse_below=100)["refused"]
+
+
+def test_invalid_search_mode_rejected(tmp_path):
+    with pytest.raises(ValueError, match="mode"):
+        MemoryTools(tmp_path / "lib", embedder="noop:64", mode="invalid")
+
+
+@pytest.mark.skipif(importlib.util.find_spec("mcp") is None, reason="requires mcp extra")
+async def test_read_only_mcp_lists_only_reads(tmp_path):
+    from slim_llm_memory.mcp_server import build_server
+    server = build_server(tmp_path / "lib", embedder="noop:64", read_only=True, mode="keyword")
+    try:
+        assert sorted(t.name for t in await server.list_tools()) == ["answer", "recall", "topics"]
+    finally:
+        server._slim_memory.close()
+
+
+@pytest.mark.skipif(importlib.util.find_spec("mcp") is None, reason="requires mcp extra")
+async def test_read_only_mcp_releases_index_and_reads_updates(tmp_path):
+    import subprocess
+    import sys
+    from slim_llm_memory.mcp_server import build_server
+    path = tmp_path / "lib"
+    with MemoryTools(path, embedder="noop:64") as writer:
+        writer.remember("t", "zebra stripes", name="z")
+    server = build_server(path, embedder="noop:64", read_only=True, mode="keyword")
+    try:
+        result = await server.call_tool("recall", {"question": "zebra", "topic": "t"})
+        assert result.structured_content["hits"][0]["doc"] == "z"
+        source = tmp_path / "updated.md"
+        source.write_text("walrus tusks")
+        updated = subprocess.run([sys.executable, "-m", "slim_llm_memory.cli", "index",
+                                  "--path", str(path), "--topic", "t", "--embedder", "noop:64",
+                                  str(source)], capture_output=True, text=True, timeout=20)
+        assert updated.returncode == 0, updated.stderr
+        result = await server.call_tool("recall", {"question": "walrus", "topic": "t"})
+        assert result.structured_content["hits"][0]["doc"] == str(source.resolve())
+    finally:
+        server._slim_memory.close()
+
+
+def test_empty_keyword_library_reports_mode(tmp_path):
+    with MemoryTools(tmp_path / "lib", embedder="noop:64", mode="keyword") as mem:
+        result = mem.recall("anything")
+        assert result["mode"] == "keyword" and result["hits"] == []
+
+
+@pytest.mark.parametrize("topic_name", [None, "t"])
+def test_keyword_answer_uses_lexical_match_without_cosine_gate(tmp_path, topic_name, monkeypatch):
+    from slim_llm_memory import llm
+    with MemoryTools(tmp_path / "lib", embedder="noop:64", mode="keyword") as mem:
+        mem.remember("t", "zebra stripes", name="z")
+        def no_embedding(*args):
+            pytest.fail("keyword answer must not embed")
+        monkeypatch.setattr(mem.lib.embedder, "embed", no_embedding)
+        requests = []
+        def local_chat(model, messages, **kwargs):
+            requests.append(messages)
+            return "Zebras have stripes [1]."
+        monkeypatch.setattr(llm, "chat", local_chat)
+        result = mem.answer("zebra", topic=topic_name)
+        assert not result["refused"]
+        assert result["answer"] == "Zebras have stripes [1]."
+        assert result["sources"][0]["doc"] == "z"
+        assert len(requests) == 1
+        assert "zebra stripes" in requests[0][1]["content"]
+        assert mem.answer("quokka", topic=topic_name)["refused"]
+        assert len(requests) == 1
+
+
+@pytest.mark.parametrize("mode", ["dense", "hybrid"])
+def test_nonkeyword_answer_keeps_cosine_refusal(tmp_path, mode, monkeypatch):
+    from slim_llm_memory import llm
+    with MemoryTools(tmp_path / "lib", embedder="noop:64", mode=mode) as mem:
+        mem.remember("t", "zebra stripes", name="z")
+        def no_chat(*args, **kwargs):
+            pytest.fail("cosine refusal must avoid the chat model")
+        monkeypatch.setattr(llm, "chat", no_chat)
+        assert mem.answer("zebra stripes", topic="t", refuse_below=2)["refused"]

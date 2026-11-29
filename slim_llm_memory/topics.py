@@ -35,6 +35,7 @@ from .llm import Answer, grounded_answer
 from .rerank import RERANK_MARGIN, Reranker, should_rerank
 from .rerank import resolve as resolve_reranker
 from .store import StoreError
+from . import readiness
 
 _PARA_SPLIT = re.compile(r"\n\s*\n")
 _SLUG = re.compile(r"[^a-z0-9._-]+")
@@ -321,7 +322,8 @@ class Topic:
 
     # ─── add / forget ─────────────────────────────────────────────────────
     def add(self, source: "str | Path | Mapping[str, str] | Iterable[str | Path]",
-            name: "str | None" = None, *, enrich: "bool | str" = False) -> Added:
+            name: "str | None" = None, *, enrich: "bool | str" = False,
+            checkpoint_chunks: int = 0) -> Added:
         """Add material. ``source`` may be:
 
         * a file path (``"notes.md"``) — name defaults to the file name
@@ -334,7 +336,14 @@ class Topic:
         longer exist in a re-added doc are removed. Saved to disk on return.
         ``enrich=True`` (or a model name) runs a local LLM over every new or changed
         chunk to extract entities and relations into ``meta["entities"]`` and the graph.
+        ``checkpoint_chunks > 0`` durably saves each bounded embedding batch.
+        Interrupted physical batches remain resumable, but the affected topic
+        refuses retrieval as unavailable until every pending document completes.
+        Matching persisted chunks are skipped on retry. Old tails and graph
+        entries are pruned before the pending guard is cleared.
         """
+        if isinstance(checkpoint_chunks, bool) or not isinstance(checkpoint_chunks, int) or checkpoint_chunks < 0:
+            raise ValueError("checkpoint_chunks must be a nonnegative integer")
         docs = self._collect(source, name)
         store = self.memory.store
         items: list[dict[str, Any]] = []
@@ -356,7 +365,21 @@ class Topic:
                 items.append({"id": cid, "text": c.text, "meta": meta})
             new_ids[doc] = ids
         before = {it.id: it.hash for it in self.memory.store.items if not it.deleted}
-        r = self.memory.upsert(items)
+        if checkpoint_chunks:
+            changed_docs = {item["meta"]["doc"] for item in items
+                            if before.get(item["id"]) != _content_hash(item["text"])}
+            changed_docs.update(it.meta.get("doc") for it in store.items
+                                if not it.deleted and it.meta.get("doc") in new_ids
+                                and it.id not in new_ids[it.meta["doc"]])
+            readiness.begin(self.path, {doc: _content_hash(docs[doc]) for doc in changed_docs})
+            r = {"added": 0, "updated": 0, "skipped": 0, "embed_calls": 0}
+            for start in range(0, len(items), checkpoint_chunks):
+                batch = self.memory.upsert(items[start:start + checkpoint_chunks])
+                for key in r:
+                    r[key] += batch[key]
+                self.memory.flush()
+        else:
+            r = self.memory.upsert(items)
         removed = 0
         removed_ids: set[str] = set()
         for it in list(store.items):
@@ -377,6 +400,7 @@ class Topic:
             self._enrich(model, todo)
         self.memory.flush()
         self._auto_links(docs)
+        readiness.finish(self.path, docs)
         return Added(docs=len(docs), chunks=len(items), embedded=r["added"] + r["updated"],
                      skipped=r["skipped"], removed=removed)
 
@@ -386,10 +410,11 @@ class Topic:
         for it in list(self.memory.store.items):
             if not it.deleted and it.meta.get("doc") == doc and self.memory.remove(it.id):
                 n += 1
-        if n:
+        if n or doc in readiness.state(self.path)["pending"]:
             self.memory.flush()
             if (self.path / "graph.json").exists() and self.graph.drop(doc):
                 self.graph.save()
+            readiness.finish(self.path, [doc])
         return n
 
     def _prune_graph(self, stale: "set[str]", live: dict) -> None:
@@ -636,7 +661,7 @@ class Topic:
         for idx, sc in kw:
             c = cands.get(idx)
             if c is None:
-                cands[idx] = Cand(self, idx, cos=float(store.vectors[idx] @ qv), bm=sc, in_dense=False, in_kw=True)
+                cands[idx] = Cand(self, idx, cos=(0.0 if mode == "keyword" else float(store.vectors[idx] @ qv)), bm=sc, in_dense=False, in_kw=True)
             else:
                 c.bm, c.in_kw = sc, True
         return list(cands.values())
@@ -663,8 +688,10 @@ class Topic:
         Each hit's ``meta["via"]`` says which leg(s) found it; ``meta["rerank"]`` the reranker score.
         ``entity="Postgres"`` keeps only chunks whose extracted entities include it (see ``add(enrich=)``).
         """
+        checkpoint_epoch = readiness.require_ready(self.path)
         t0 = time.perf_counter()
-        qv = _normalise(np.asarray(self.memory.embedder.embed([prompt])[0], dtype=np.float32))
+        qv = (np.empty(0, dtype=np.float32) if mode == "keyword" else
+              _normalise(np.asarray(self.memory.embedder.embed([prompt])[0], dtype=np.float32)))
         t1 = time.perf_counter()
         rr = resolve_reranker(rerank)
         if rr is not None and rerank_margin is None and rerank == "auto":
@@ -688,6 +715,7 @@ class Topic:
         r = Result(prompt, hits, (t1 - t0) * 1000, (t2 - t1) * 1000 - rr_ms, max_words)
         r.mode, r.reranked, r.rerank_ms = mode, (rr.name if rr else None), rr_ms
         r.rerank_skipped = rerank_skipped
+        readiness.require_ready(self.path, checkpoint_epoch)
         return r
 
     def answer(self, question: str, model: str = "llama3.2:3b", k: int = 4, *, mode: str = "hybrid",
@@ -702,6 +730,7 @@ class Topic:
         The returned ``Answer`` is a ``str`` with ``.hits``, ``.context``, ``.citations`` (validated
         ``[n]`` markers; dangling ones are removed) and ``.refused``.
         """
+        readiness.require_ready(self.path)
         return grounded_answer(self, question, model=model, k=k, mode=mode, rerank=rerank, min_score=min_score,
                                rewrite=rewrite, stream=stream, refuse_below=refuse_below,
                                url=self.ollama_url, timeout=timeout)

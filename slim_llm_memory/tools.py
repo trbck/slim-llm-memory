@@ -14,8 +14,8 @@ the same object serves a hand-written tool loop (``dispatch(name, args)``), the 
     for call in response.tool_calls:                          # (however your loop names it)
         result = mem.dispatch(call.name, call.input)          # → dict, json.dumps-able
 
-Every ``recall`` and ``answer`` embeds the question through Ollama, which is one to three
-seconds on a CPU. An agent that recalls before every turn should keep ``k`` small and not
+Dense and hybrid ``recall`` and ``answer`` embed through Ollama, which is one to three
+seconds on a CPU. Keyword retrieval skips embedding. An agent that recalls before every turn should keep ``k`` small and not
 recall when the turn is not a question.
 """
 from __future__ import annotations
@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .embed import Embedder
+from . import readiness
 from .libraries import Library, library
 from .topics import DEFAULT_OLLAMA
 
@@ -103,16 +104,16 @@ TOOLS: list[dict[str, Any]] = [
 ]
 
 
-def anthropic_tools() -> list[dict[str, Any]]:
+def anthropic_tools(*, read_only: bool = False) -> list[dict[str, Any]]:
     """``tools=`` for the Anthropic Messages API."""
-    return [{"name": t["name"], "description": t["description"], "input_schema": t["parameters"]} for t in TOOLS]
+    return [{"name": t["name"], "description": t["description"], "input_schema": t["parameters"]} for t in TOOLS if not read_only or t["name"] not in {"remember", "forget"}]
 
 
-def openai_tools() -> list[dict[str, Any]]:
+def openai_tools(*, read_only: bool = False) -> list[dict[str, Any]]:
     """``tools=`` for the OpenAI chat completions API (and the many APIs that copy its shape)."""
     return [{"type": "function",
              "function": {"name": t["name"], "description": t["description"], "parameters": t["parameters"]}}
-            for t in TOOLS]
+            for t in TOOLS if not read_only or t["name"] not in {"remember", "forget"}]
 
 
 _SCHEMAS = {t["name"]: t["parameters"] for t in TOOLS}
@@ -142,7 +143,11 @@ class MemoryTools:
 
     def __init__(self, path: "str | Path | None" = None, *, embedder: "str | Embedder" = "ollama:nomic-embed-text",
                  ollama_url: str = DEFAULT_OLLAMA, model: str = DEFAULT_MODEL,
-                 refuse_below: "float | None" = 0.45, lib: "Library | None" = None) -> None:
+                 refuse_below: "float | None" = 0.45, lib: "Library | None" = None,
+                 read_only: bool = False, mode: str = "hybrid") -> None:
+        if mode not in {"dense", "keyword", "hybrid"}:
+            raise ValueError(f"unknown search mode: {mode!r}")
+        self.read_only, self.mode = read_only, mode
         self.lib = lib if lib is not None else library(path, embedder=embedder, ollama_url=ollama_url)
         self.model = model
         self.refuse_below = refuse_below
@@ -153,6 +158,8 @@ class MemoryTools:
 
     # ─── verbs ────────────────────────────────────────────────────────────
     def remember(self, topic: str, text: str, name: "str | None" = None) -> dict[str, Any]:
+        if self.read_only:
+            raise PermissionError("memory is read-only")
         text = str(text)
         if not text.strip():
             raise ValueError("nothing to remember: empty text")
@@ -166,12 +173,16 @@ class MemoryTools:
                min_score: "float | None" = None) -> dict[str, Any]:
         k = _k(k)
         t = self._open(topic)
-        extra = {} if min_score is None else {"min_score": float(min_score)}
+        extra = {"mode": self.mode}
+        if min_score is not None:
+            extra["min_score"] = float(min_score)
         r = t.ask(question, k=k, **extra) if t is not None else self.lib.ask(question, k=k, **extra)
         return {"question": question, "hits": [self._with_topic(h, t) for h in r.hits],
-                "context": r.context, "ms": round(r.ms, 1)}
+                "context": r.context, "ms": round(r.ms, 1), "mode": r.mode}
 
     def forget(self, topic: str, doc: str) -> dict[str, Any]:
+        if self.read_only:
+            raise PermissionError("memory is read-only")
         t = self._open(topic)
         return {"topic": t.name, "doc": doc, "removed": t.forget(doc)}
 
@@ -181,13 +192,26 @@ class MemoryTools:
         t = self._open(topic)
         target = t if t is not None else self.lib
         rb = self.refuse_below if refuse_below is None else refuse_below
-        a = target.answer(question, model=self.model, k=k, refuse_below=rb)
+        a = target.answer(question, model=self.model, k=k, refuse_below=rb, mode=self.mode)
         hits = [self._with_topic(h, t) for h in a.hits]
         return {"question": question, "answer": str(a), "refused": a.refused, "citations": list(a.citations),
                 "sources": [hits[i - 1] for i in a.citations if 0 < i <= len(hits)], "hits": hits}
 
     def topics(self) -> dict[str, Any]:
-        return {"topics": [{"name": t.name, "docs": t.docs, "chunks": t.chunks} for t in self.lib.topics()]}
+        rows = []
+        for topic in self.lib.topics():
+            row = {"name": topic.name, "docs": topic.docs, "chunks": topic.chunks}
+            pending = readiness.state(topic.path)["pending"]
+            if pending:
+                row.update(state="pending", pending_docs=sorted(pending))
+            rows.append(row)
+        return {"topics": rows}
+
+    def anthropic_tools(self) -> list[dict[str, Any]]:
+        return anthropic_tools(read_only=self.read_only)
+
+    def openai_tools(self) -> list[dict[str, Any]]:
+        return openai_tools(read_only=self.read_only)
 
     # ─── plumbing ─────────────────────────────────────────────────────────
     def dispatch(self, name: str, args: "dict[str, Any] | None" = None) -> dict[str, Any]:
@@ -226,6 +250,7 @@ class MemoryTools:
             raise KeyError(f"no topic {topic!r}; known: {[t.name for t in self.lib.topics()]}") from None
         if archived:
             raise KeyError(f"topic {topic!r} is archived; restore it first")
+        readiness.require_ready(self.lib._dir(*self.lib._find(topic)))
         return self.lib.topic(topic)
 
     @staticmethod

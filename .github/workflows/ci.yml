@@ -7,11 +7,15 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest]
         python: ["3.10", "3.11", "3.12", "3.13"]
+        include:
+          - os: windows-latest
+            python: "3.12"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -19,6 +23,8 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: pip install .[test]
       - run: pytest
+        env:
+          PYTHONUTF8: "1"       # the tests read and write files without naming an encoding
 
   build:
     runs-on: ubuntu-latest

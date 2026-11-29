@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.3.0 — 2026-11-29
+
+- **Wiki knowledge base** (`slim-memory wiki ...`, subpackage `slim_llm_memory.wiki`): an LLM-kept
+  Markdown wiki inside an Obsidian vault. `sync` files new notes and pastes into topics, writes a page
+  per topic and an ordered index; `run` answers a configured role and goal as a cited page; `serve` is
+  a local keyboard-driven front end; `mcp` exposes search, topics, paste, sync and run to MCP clients.
+  Models are pluggable per job: `claude` (the CLI), `ollama:<model>`, or any command-line tool.
+  Hand edits are kept: text outside the generated block of a page survives, and `topic:` in a note's
+  frontmatter decides where it is filed. Standard library only; the package root does not import it.
+- Wiki: long notes are filed in parts; a ledger of action items, decisions, questions and risks;
+  themes; connectors for any command-line model or OpenAI-format endpoint; `.vtt` transcripts.
+- Wiki speed: a scan reads only files whose time or size changed (quiet scan of 2000 notes 309 ms →
+  66 ms), and `[sync] parallel = N` asks for summaries and topic pages N at a time (a 40-note import
+  40.9 s → 21.4 s at 4).
+- The file lock, file replace and model commands no longer need POSIX (`slim_llm_memory.osfile`);
+  `slim-memory` used to fail on import where `fcntl` does not exist.
+- Windows: the store syncs and locks there too (the writer lock used to be a no-op), and the tests run
+  on `windows-latest` in CI.
+- Checkpointed indexing (`Topic.add(checkpoint_chunks=...)`) and a readiness gate that keeps retrieval
+  off a store whose index run has not finished.
+
 ## 0.2.1 — 2026-09-14
 
 Fixes from a review of 0.2.0, all with tests:

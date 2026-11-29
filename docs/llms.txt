@@ -113,6 +113,37 @@ MCP server (stdio):
     s.summary(model="llama3.2:3b", n=0) -> str        # one model call over the transcript
     len(s); iter(s); s.close()
 
+## Wiki knowledge base (slim_llm_memory.wiki; not imported by the package root)
+
+    slim-memory wiki init|status|sync|run|move|rename|serve|mcp  --vault DIR
+    sync [--dry-run] [--limit N] -> JSON {filed, refreshed, removed, summarized, topics_written, skipped, pending, llm_calls}
+    run NAME [--<param> value ...] | run --goal G [--role R] [--scope GLOB ...] [--model M] -> prints the page path
+    exit codes: 0 ok, 1 a model backend failed, 2 anything the user can fix (message on stderr)
+
+    from slim_llm_memory.wiki import config, sync, actions, llms
+    cfg = config.load(vault)                         # WikiError when wiki.toml is missing or wrong
+    sync.plan(cfg) -> Report                         # counts only; no writes, no model
+    sync.sync(cfg, limit=None, only=None) -> Report  # resumable; state saved after every item
+    sync.move(cfg, doc, topic) / sync.rename(cfg, old, new) / sync.status(cfg)
+    actions.run(cfg, name=None, params=None, goal=None, role=None, scope=(), model=None) -> Path
+    llms.complete(spec, prompt, system=None, timeout=600, backends=None) -> str      # LLMError on failure
+    llms.register(name, fn)                          # fn(prompt, system, timeout) -> str; for tests and custom models
+
+wiki.toml: [vault] folder · [models] file, summarize, act · [index] embedder, min_score ·
+[backends.<name>] cmd=[...] or url, model, key_env · [topics] "<name>" = "<description>" · [[sources]] path, include, label ·
+[split] over, part · [sync] parallel (model calls at a time for summaries and pages; default 1) ·
+[actions.<name>] goal (may hold {param}), role, scope, k, model.
+Model specs: claude | claude:<model> | ollama:<model> | <backends name> | <registered name>.
+
+Rules: writes only under <vault>/<folder>/ (default _wiki). Item names are "<source label>/<relative path>"
+or "inbox/<file>". Topic names are lowercase, at most "group/topic"; the store and page file use "--" for "/".
+Generated pages keep model text between <!-- wiki:begin --> and <!-- wiki:end -->; text outside is the user's.
+`topic:` frontmatter in a note files and pins it. One writer at a time per vault (wiki.lock names the holder).
+
+MCP tools (slim-memory wiki mcp [--read-only]): wiki_search(question, k=6, topics=None), wiki_topics(),
+wiki_topic(name), wiki_actions(), wiki_paste(text, title, source, topic), wiki_sync(limit, dry_run),
+wiki_run(action, params, goal, role).
+
 ## Evaluate before tuning
 
     from slim_llm_memory import evaluate, Case

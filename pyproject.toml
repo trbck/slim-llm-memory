@@ -47,6 +47,7 @@ Issues = "https://github.com/trbck/slim-llm-memory/issues"
 [project.scripts]
 # Every entry here must import on a plain install; tests/test_packaging.py checks.
 # (An earlier `slim-llm-obsidian` pointed at a module that was never written.)
+slim-memory = "slim_llm_memory.cli:main"
 slim-memory-mcp = "slim_llm_memory.mcp_server:main"
 
 [tool.setuptools.dynamic]
@@ -63,4 +64,5 @@ slim_llm_memory = ["py.typed"]
 testpaths = ["tests"]
 python_files = "test_*.py"
 addopts = "-q --strict-markers"
+markers = ["real: needs Ollama and a model CLI; run with SLIM_WIKI_REAL=1 and -m real"]
 asyncio_mode = "auto"
