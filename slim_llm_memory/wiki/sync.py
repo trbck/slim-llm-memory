@@ -121,6 +121,8 @@ def _write_pages(cfg: Config, state: State, topics: "set[str] | None", report: R
     finally:
         if own:
             asker.close()
+    for topic in sorted(state.topics):                     # a ledger that changed shows on the page, no model asked
+        pages.render_topic(cfg, state, topic)
     pages.write_index(cfg, state)
     pages.write_filing(cfg, state)
     pages.write_ledger(cfg, state)
@@ -255,6 +257,7 @@ def set_done(cfg: Config, entry: str, done: bool = True) -> dict[str, Any]:
             state.done.pop(entry, None)
             if row["done_by"]:                             # a later note settled it: the user's word wins
                 state.reopened[entry] = today
+        pages.render_topic(cfg, state, row["topic"])
         state.save()
         pages.write_ledger(cfg, state)
     return next(r for r in pages.ledger_rows(cfg, state) if r["id"] == entry)

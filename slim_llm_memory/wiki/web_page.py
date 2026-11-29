@@ -754,6 +754,8 @@ function showEntry(row) {
    ["In the wiki for", row.age_days + (row.age_days === 1 ? " day" : " days")]].forEach(function (pair) {
     facts.appendChild(el("li", {}, el("strong", { text: pair[0] + ": " }), document.createTextNode(pair[1])));
   });
+  if (row.done_by) facts.appendChild(el("li", {}, el("strong", { text: "Settled by: " }),
+    document.createTextNode(row.done_by + (row.done_how ? " (" + row.done_how + ")" : ""))));
   var source = el("li", {}, el("strong", { text: "Source: " }));
   if (row.link) source.appendChild(el("a", { href: "#/wiki/" + encodeURIComponent(row.link), text: row.link }));
   else source.appendChild(document.createTextNode(row.doc));
@@ -774,8 +776,8 @@ function loadLedger(keep) {
     fillList($("ledger"), shown, function (row) {
       var who = [row.owner, row.due].filter(Boolean).join(", ");
       return el("div", { title: row.text },
-                el("span", { "class": "tag " + (row.done ? "ok" : row.age_days > 7 ? "bad" : "wait"),
-                             text: row.done ? "done" : row.kind.toLowerCase() }),
+                el("span", { "class": "tag " + (row.done ? "ok" : (row.overdue || row.age_days > 7) ? "bad" : "wait"),
+                             text: row.done ? "done" : row.overdue ? "overdue" : row.kind.toLowerCase() }),
                 el("span", { "class": "what", text: row.text }),
                 el("span", { "class": "tag who", text: who || (row.age_days + "d"), title: who }));
     }, function (row) { if (row.link) go("wiki", row.link); }, keep || "",

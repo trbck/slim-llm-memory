@@ -117,3 +117,39 @@ def test_parse_takes_settle_lines_out_of_the_summary():
     assert resolves == [{"id": "0a1b2c3d4e", "how": "sent on Monday"}, {"id": "1111111111", "how": ""}]
     assert records == [] and summary == "Short. RESOLVED | nothex | x"
     assert organize.DATED.search("notes 2026-11-02.md").group(1) == "2026-11-02"
+
+
+def test_a_topic_page_shows_its_ledger_and_follows_it_without_a_model(cfg, vault, fake_llm):
+    got = filed(cfg, vault)
+    page = cfg.topics_dir / "finance.md"
+    text = page.read_text()
+    assert f"- Action: Map the steps (Marta, due {YESTERDAY}, overdue) `{got['Map the steps']['id']}`" in text
+    assert "## Decisions\n\n- The CFO approves above 10k" in text
+    assert "## Settled\n\n- Who approves invoices above 10k?: the CFO approves them (2026-11-09)" in text
+    assert text.index("## Summary") < text.index("## Open") < text.index("## Sources")
+    page.write_text("my own line\n" + text.split("---\n", 2)[2] + "\nmy footer\n")
+    calls = len(fake_llm.calls)
+    sync.set_done(cfg, got["Map the steps"]["id"])
+    text = page.read_text()
+    assert len(fake_llm.calls) == calls and "## Open" not in text and "- Map the steps (" in text
+    assert "my own line" in text and "my footer" in text
+    sync.set_done(cfg, got["Map the steps"]["id"], False)
+    assert "- Action: Map the steps" in page.read_text() and len(fake_llm.calls) == calls
+
+
+def test_what_is_new_lists_what_the_notes_settled(cfg, vault):
+    filed(cfg, vault)
+    text = pages.changes_text(cfg, State.load(cfg.index_dir), 60)
+    assert "## Settled by these notes" in text and "- Who approves invoices above 10k?: the CFO approves them — finance" in text
+
+
+def test_ledger_command_narrows_by_owner_topic_and_overdue(cfg, vault, capsys):
+    from slim_llm_memory.wiki import cli
+    filed(cfg, vault)
+
+    def texts(*args):
+        assert cli.main(["ledger", "--vault", str(vault), *args]) == 0
+        return [r["text"] for r in json.loads(capsys.readouterr().out)]
+    assert texts("--owner", "marta") == ["Map the steps"] == texts("--overdue")
+    assert texts("--topic", "hr") == ["Who orders badges?"]
+    assert "Who approves invoices above 10k?" in texts("--all") and "Who approves invoices above 10k?" not in texts()

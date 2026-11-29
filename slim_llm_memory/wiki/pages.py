@@ -22,6 +22,8 @@ GROUP = 20
 
 KINDS = ("ACTION", "DECISION", "QUESTION", "RISK")
 KIND_TITLES = {"ACTION": "Action items", "DECISION": "Decisions", "QUESTION": "Open questions", "RISK": "Risks"}
+KIND_NAMES = {"ACTION": "Action", "DECISION": "Decision", "QUESTION": "Question", "RISK": "Risk"}
+SHOW_SETTLED = 8
 MAX_RECORDS = 12
 RECORD = re.compile(r"^\s*(?:[-*]\s*)?\**(ACTION|DECISION|QUESTION|RISK)\**\s*\|(.+)$", re.I)
 RESOLVED = re.compile(r"^\s*(?:[-*]\s*)?\**RESOLVED\**\s*\|\s*`?([0-9a-f]{10})`?\s*(?:\|(.*))?$", re.I)
@@ -71,8 +73,6 @@ LINE: <one sentence, at most 25 words, saying what this topic holds>
 <one or two short paragraphs>
 ## Key points
 - <point>
-## Open questions
-- <question, or "None noted.">
 
 Note summaries:
 {summaries}"""
@@ -253,6 +253,12 @@ def changes_text(cfg: Config, state: State, minutes: int) -> str:
                 who = ", ".join(x for x in (r["owner"], r["due"]) if x)
                 out.append(f"- {r['text']}{f' ({who})' if who else ''} — {r['topic']}")
             out.append("")
+    settled = [r for r in ledger_rows(cfg, state) if r["done_by"] in set(docs)]
+    if settled:
+        out += ["## Settled by these notes", ""]
+        for r in settled:
+            out.append(f"- {r['text']}{': ' + r['done_how'] if r['done_how'] else ''} — {r['topic']}")
+        out.append("")
     by_topic: dict[str, list[str]] = {}
     for doc in docs:
         by_topic.setdefault(state.items[doc].get("topic", ""), []).append(doc)
@@ -371,19 +377,61 @@ def ask_topic(cfg: Config, prompt: str) -> str:
     return llms.complete(cfg.models["summarize"], prompt, backends=cfg.backends)
 
 
-def keep_topic(cfg: Config, state: State, topic: str, answer: str) -> None:
-    path = page_path(cfg, topic)
+def ledger_section(cfg: Config, state: State, topic: str) -> str:
+    """What the ledger holds for one topic, as the part of its page that needs no model: what is open,
+    with owner and due date, and what was decided."""
+    rows = [r for r in ledger_rows(cfg, state) if r["topic"] == topic]
+    out: list[str] = []
+    still = [r for r in rows if not r["done"] and r["kind"] != "DECISION"]
+    if still:
+        out += ["## Open", ""]
+        for r in still:
+            facts = [x for x in (r["owner"], f"due {r['due']}" if r["due"] else "", "overdue" if r["overdue"] else "") if x]
+            out.append(f"- {KIND_NAMES[r['kind']]}: {r['text']}{' (' + ', '.join(facts) + ')' if facts else ''} `{r['id']}`")
+        out.append("")
+    decided = [r for r in rows if r["kind"] == "DECISION" and not r["done"]]
+    if decided:
+        out += ["## Decisions", ""]
+        for r in decided:
+            facts = [x for x in (r["owner"], r["due"]) if x]
+            out.append(f"- {r['text']}{' (' + ', '.join(facts) + ')' if facts else ''}")
+        out.append("")
+    settled = [r for r in rows if r["done"] and r["kind"] != "DECISION"]
+    if settled:
+        out += ["## Settled", ""]
+        for r in settled[-SHOW_SETTLED:]:
+            how = f": {r['done_how']}" if r["done_how"] else ""
+            out.append(f"- {r['text']}{how} ({r['done_on'] or 'done'})")
+        out.append("")
+    return "\n".join(out).strip()
+
+
+def render_topic(cfg: Config, state: State, topic: str, *, force: bool = False) -> bool:
+    """Write a topic's page from what the model said last time and the ledger as it is now. No model is
+    asked. Returns True when the page was written."""
+    info = state.topics.get(topic, {})
     docs = state.docs_in(topic)
-    line, body = _shape(answer)
+    if not info.get("body") or not docs:
+        return False
+    ledger = ledger_section(cfg, state, topic)
+    path = page_path(cfg, topic)
+    if not force and info.get("ledger_hash") == notes.text_hash(ledger) and path.is_file():
+        return False
     sources = "\n".join(
         f"- {link(cfg, doc, state.items[doc].get('source', ''))} — {first_sentence(state.items[doc].get('summary') or doc)}"
         for doc in docs)
-    now = _now()
-    front = {"generated": "true", "topic": topic, "updated": now, "items": str(len(docs))}
-    generated = f"# {topic}\n\n{body}\n\n## Sources\n{sources}"
+    front = {"generated": "true", "topic": topic, "updated": info.get("updated") or _now(), "items": str(len(docs))}
+    generated = f"# {topic}\n\n{info['body']}\n\n{ledger}{chr(10) * 2 if ledger else ''}## Sources\n{sources}"
     notes.write(cfg, path, merge_generated(_read(path), front, generated))
+    info["ledger_hash"] = notes.text_hash(ledger)
+    return True
+
+
+def keep_topic(cfg: Config, state: State, topic: str, answer: str) -> None:
+    line, body = _shape(answer)
     state.topics.setdefault(topic, {})
-    state.topics[topic].update(line=line, page_hash=_fingerprint(state, topic), updated=now)
+    state.topics[topic].update(line=line, body=body, page_hash=_fingerprint(state, topic), updated=_now())
+    render_topic(cfg, state, topic, force=True)
 
 
 def list_topics(cfg: Config, state: State) -> list[dict[str, Any]]:
