@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 — 2026-11-29
 
 - **Wiki knowledge base** (`slim-memory wiki ...`, subpackage `slim_llm_memory.wiki`): an LLM-kept
   Markdown wiki inside an Obsidian vault. `sync` files new notes and pastes into topics, writes a page
