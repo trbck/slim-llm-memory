@@ -1,0 +1,119 @@
+"""A later note settles an open ledger entry; due dates that have passed are flagged."""
+import json
+import re
+from datetime import date, timedelta
+
+import pytest
+
+from slim_llm_memory.wiki import config, organize, pages, sync
+from slim_llm_memory.wiki.state import State
+
+YESTERDAY = (date.today() - timedelta(days=1)).isoformat()
+
+
+def model(prompt: str) -> str:
+    if prompt.startswith("You are filing"):
+        return json.dumps({"topic": "hr" if "badge" in prompt.split("Note text (opening):")[1] else "finance", "reason": "r"})
+    if not prompt.startswith("Summarise this note"):
+        return "LINE: L.\n## Summary\ns"
+    text = prompt.split("\nNote: ", 1)[1]
+    if "who approves" in text:
+        return f"Asked.\nQUESTION | Who approves invoices above 10k? | - | -\nACTION | Map the steps | Marta | {YESTERDAY}"
+    if "badge" in text:
+        return "Badges.\nQUESTION | Who orders badges? | - | -"
+    offered = dict(re.findall(r"^([0-9a-f]{10}) \| (\w+) \|", prompt, re.M))
+    answered = [i for i, kind in offered.items() if kind == "QUESTION"]
+    return "The CFO approves.\nDECISION | The CFO approves above 10k | - | -\n" + "".join(
+        f"RESOLVED | {i} | the CFO approves them\n" for i in answered) + "RESOLVED | 0123456789 | no such entry"
+
+
+@pytest.fixture
+def cfg(vault, fake_llm):
+    fake_llm.default = model
+    return config.load(vault)
+
+
+def rows(cfg):
+    return {r["text"]: r for r in pages.ledger_rows(cfg, State.load(cfg.index_dir))}
+
+
+def filed(cfg, vault):
+    (vault / "2026-11-02 a.md").write_text("who approves invoices?")
+    (vault / "b.md").write_text("no badge on day one")
+    sync.sync(cfg)
+    (vault / "2026-11-09 c.md").write_text("decided: the CFO")
+    sync.sync(cfg)
+    return rows(cfg)
+
+
+def test_a_later_note_settles_an_open_question_of_its_topic(cfg, vault, fake_llm):
+    got = filed(cfg, vault)
+    question = got["Who approves invoices above 10k?"]
+    assert question["done"] and question["done_by"] == "vault/2026-11-09 c.md"
+    assert question["done_how"] == "the CFO approves them" and question["done_on"] == "2026-11-09"
+    assert not got["Map the steps"]["done"] and not got["Who orders badges?"]["done"]
+    prompt = [p for p, _ in fake_llm.calls if p.startswith("Summarise") and "decided: the CFO" in p][0]
+    assert "Who approves invoices above 10k?" in prompt and "Map the steps" in prompt
+    assert "Who orders badges?" not in prompt                # another topic's entries are not offered
+    assert "The note is from 2026-11-09." in prompt
+    ledger = (cfg.wiki_dir / "ledger.md").read_text()
+    assert "settled by vault/2026-11-09 c.md: the CFO approves them" in ledger
+
+
+def test_the_first_note_of_a_topic_is_asked_without_a_list_of_open_entries(cfg, vault, fake_llm):
+    (vault / "a.md").write_text("who approves invoices?")
+    sync.sync(cfg)
+    assert "from earlier notes" not in [p for p, _ in fake_llm.calls if p.startswith("Summarise")][0]
+
+
+def test_reopening_a_settled_entry_holds_and_ticking_it_again_works(cfg, vault):
+    entry = filed(cfg, vault)["Who approves invoices above 10k?"]["id"]
+    assert not sync.set_done(cfg, entry, False)["done"]
+    sync.sync(cfg)                                           # nothing changed: the user's word still holds
+    assert not rows(cfg)["Who approves invoices above 10k?"]["done"]
+    again = sync.set_done(cfg, entry, True)
+    assert again["done"] and again["done_by"] == "vault/2026-11-09 c.md"
+
+
+def test_removing_the_note_that_settled_an_entry_opens_it_again(cfg, vault):
+    filed(cfg, vault)
+    (vault / "2026-11-09 c.md").unlink()
+    sync.sync(cfg)
+    assert not rows(cfg)["Who approves invoices above 10k?"]["done"]
+
+
+def test_a_note_cannot_settle_a_decision_or_its_own_entries(cfg, vault):
+    filed(cfg, vault)
+    state = State.load(cfg.index_dir)
+    decision = next(r for r in pages.ledger_rows(cfg, state) if r["kind"] == "DECISION")
+    state.items["vault/2026-11-02 a.md"]["resolves"] = [{"id": decision["id"], "how": "x"}]
+    own = next(r for r in pages.ledger_rows(cfg, state) if r["text"] == "Map the steps")
+    state.items["vault/2026-11-02 a.md"]["resolves"].append({"id": own["id"], "how": "x"})
+    assert not any(r["done"] for r in pages.ledger_rows(cfg, state) if r["id"] in (decision["id"], own["id"]))
+
+
+def test_an_action_past_its_due_date_is_overdue_and_listed_first(cfg, vault):
+    got = filed(cfg, vault)
+    assert got["Map the steps"]["overdue"] and not got["Who approves invoices above 10k?"]["overdue"]
+    assert "(overdue)" in (cfg.wiki_dir / "ledger.md").read_text()
+    state = State.load(cfg.index_dir)
+    state.items["vault/b.md"]["records"].append({"kind": "ACTION", "text": "Later", "owner": "", "due": "next week"})
+    actions = [r["text"] for r in pages.ledger_rows(cfg, state) if r["kind"] == "ACTION"]
+    assert actions[0] == "Map the steps"
+
+
+def test_the_day_of_a_note_comes_from_frontmatter_then_its_name_then_the_file(cfg, vault):
+    (vault / "2026-11-02 a.md").write_text("---\ndate: 2026-10-30\n---\nwho approves invoices?")
+    (vault / "2026-13-45 b.md").write_text("no badge on day one")
+    sync.sync(cfg)
+    state = State.load(cfg.index_dir)
+    assert state.items["vault/2026-11-02 a.md"]["date"] == "2026-10-30"
+    assert state.items["vault/2026-13-45 b.md"]["date"] == date.today().isoformat()
+
+
+def test_parse_takes_settle_lines_out_of_the_summary():
+    summary, records, resolves = pages.parse_item(
+        "Short.\n- **RESOLVED** | `0a1b2c3d4e` | sent on Monday\nRESOLVED | 1111111111\nRESOLVED | nothex | x")
+    assert resolves == [{"id": "0a1b2c3d4e", "how": "sent on Monday"}, {"id": "1111111111", "how": ""}]
+    assert records == [] and summary == "Short. RESOLVED | nothex | x"
+    assert organize.DATED.search("notes 2026-11-02.md").group(1) == "2026-11-02"

@@ -74,7 +74,7 @@ def test_editing_one_part_refiles_only_that_part(cfg, vault):
 
 
 def test_records_are_taken_out_of_the_summary(cfg, vault):
-    summary, records = pages.parse_item(SUMMARY)
+    summary, records, _ = pages.parse_item(SUMMARY)
     assert summary == "A short summary. ACTION | - | - | - not a record | x"
     assert [r["kind"] for r in records] == ["ACTION", "DECISION", "QUESTION"]
     assert records[0] == {"kind": "ACTION", "text": "Send the spec", "owner": "Priya", "due": "Wednesday"}

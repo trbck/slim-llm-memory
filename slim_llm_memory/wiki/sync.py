@@ -136,7 +136,8 @@ def sync(cfg: Config, *, limit: "int | None" = None, only: "list[str] | None" = 
         asker = _Asker(cfg.parallel)
 
         def summarize(doc: str, text: str) -> None:        # the answer comes while filing goes on
-            asker.ask(lambda: pages.ask_item(cfg, doc, text), lambda answer: pages.keep_item(state, doc, answer))
+            prompt = pages.item_prompt(cfg, state, doc, text)
+            asker.ask(lambda: pages.ask_item(cfg, prompt), lambda answer: pages.keep_item(state, doc, answer))
 
         def settle(*, wait: bool = False) -> None:
             try:
@@ -246,10 +247,14 @@ def set_done(cfg: Config, entry: str, done: bool = True) -> dict[str, Any]:
         row = next((r for r in pages.ledger_rows(cfg, state) if r["id"] == entry), None)
         if row is None:
             raise WikiError(f"no such ledger entry: {entry} (ids are in the last column of ledger.md)")
+        today = datetime.now().date().isoformat()
         if done:
-            state.done[entry] = datetime.now().date().isoformat()
+            if state.reopened.pop(entry, None) is None and not row["done"]:
+                state.done[entry] = today              # reopened before: the note that settled it counts again
         else:
             state.done.pop(entry, None)
+            if row["done_by"]:                             # a later note settled it: the user's word wins
+                state.reopened[entry] = today
         state.save()
         pages.write_ledger(cfg, state)
     return next(r for r in pages.ledger_rows(cfg, state) if r["id"] == entry)

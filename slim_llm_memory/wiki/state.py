@@ -19,7 +19,8 @@ HOLDER = 200                                               # bytes kept for the 
 class State:
     """``items``: doc → hash, topic, pinned, reason, summary, summary_hash, source, filed.
     ``topics``: name → line (one-sentence summary), page_hash, updated.
-    ``done``: ledger entry id → the day it was ticked off."""
+    ``done``: ledger entry id → the day it was ticked off.
+    ``reopened``: ledger entry id → the day the user reopened an entry a later note had settled."""
 
     def __init__(self, index_dir: Path) -> None:
         self.index_dir = Path(index_dir)
@@ -27,6 +28,7 @@ class State:
         self.topics: dict[str, dict[str, Any]] = {}
         self.last_sync: "str | None" = None
         self.done: dict[str, str] = {}
+        self.reopened: dict[str, str] = {}
 
     @classmethod
     def load(cls, index_dir: Path) -> "State":
@@ -37,6 +39,7 @@ class State:
             state.topics = dict(raw.get("topics") or {})
             state.last_sync = raw.get("last_sync")
             state.done = dict(raw.get("done") or {})
+            state.reopened = dict(raw.get("reopened") or {})
         except (OSError, ValueError, AttributeError):
             pass                                        # missing or damaged: the index is a cache, start empty
         return state
@@ -46,7 +49,7 @@ class State:
         fd, tmp = tempfile.mkstemp(dir=self.index_dir, prefix=".state-")
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump({"items": self.items, "topics": self.topics, "last_sync": self.last_sync,
-                       "done": self.done}, f, indent=1)
+                       "done": self.done, "reopened": self.reopened}, f, indent=1)
         osfile.replace(tmp, self.index_dir / STATE_NAME)
 
     def docs_in(self, topic: str) -> list[str]:

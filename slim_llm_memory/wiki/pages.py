@@ -24,20 +24,33 @@ KINDS = ("ACTION", "DECISION", "QUESTION", "RISK")
 KIND_TITLES = {"ACTION": "Action items", "DECISION": "Decisions", "QUESTION": "Open questions", "RISK": "Risks"}
 MAX_RECORDS = 12
 RECORD = re.compile(r"^\s*(?:[-*]\s*)?\**(ACTION|DECISION|QUESTION|RISK)\**\s*\|(.+)$", re.I)
+RESOLVED = re.compile(r"^\s*(?:[-*]\s*)?\**RESOLVED\**\s*\|\s*`?([0-9a-f]{10})`?\s*(?:\|(.*))?$", re.I)
+SETTLES = ("ACTION", "QUESTION", "RISK")                   # a decision stands; these three can be settled
+MAX_OFFERED = 25
 
 ITEM_PROMPT = """Summarise this note in at most 80 words. Keep names, numbers, decisions and open points.
 
 After the summary, list what the note commits people to, one per line, in exactly this form. Use "-" for
 a field the note does not give. Leave the list out when the note has none.
-ACTION | <what has to be done> | <owner> | <due date as written>
+ACTION | <what has to be done> | <owner> | <due date>
 DECISION | <what was decided> | <who decided> | <when>
 QUESTION | <what is still open> | <who has to answer> | -
 RISK | <what could go wrong> | <who owns it> | -
-Use only what the note says. Do not turn the same point into two lines.
-
+Use only what the note says. Do not turn the same point into two lines. Do not list an action the note
+reports as done, or a question the note answers itself.
+The note is from {date}. Write a due date as YYYY-MM-DD when the note lets you work it out, else as written.
+{open}
 Note: {doc}
 
 {text}"""
+
+OPEN_PROMPT = """
+These entries from earlier notes on the same topic are still open (id | kind | what):
+{entries}
+When this note shows that one of them is settled (the action was done, the question answered, the risk
+gone), add a line in this form: RESOLVED | <id> | <how, in a few words>
+When this note only repeats one of them, do not list it again.
+"""
 
 GROUP_PROMPT = """These are summaries of notes on the topic "{topic}". Condense them into at most 150 words,
 keeping names, numbers, decisions and open points. Answer with the text only.
@@ -112,10 +125,16 @@ def link(cfg: Config, doc: str, source: str) -> str:
     return f"`{source or doc}`"
 
 
-def parse_item(answer: str) -> tuple[str, list[dict[str, str]]]:
-    """``(summary, records)`` from the model's answer: the record lines are taken out of the summary."""
-    kept, records = [], []
+def parse_item(answer: str) -> tuple[str, list[dict[str, str]], list[dict[str, str]]]:
+    """``(summary, records, resolves)`` from the model's answer: the record lines are taken out of the
+    summary. ``resolves`` names earlier ledger entries this note settles."""
+    kept, records, resolves = [], [], []
     for line in answer.splitlines():
+        settled = RESOLVED.match(line)
+        if settled:
+            how = " ".join((settled.group(2) or "").split()).strip("*")
+            resolves.append({"id": settled.group(1).lower(), "how": "" if how == "-" else how[:200]})
+            continue
         match = RECORD.match(line)
         cells = [" ".join(c.split()).strip("*") for c in match.group(2).split("|")] if match else []
         if not match or not cells[0] or cells[0] == "-":
@@ -125,7 +144,7 @@ def parse_item(answer: str) -> tuple[str, list[dict[str, str]]]:
         blank = lambda value: "" if value in ("-", "—", "none", "None", "n/a") else value   # noqa: E731
         records.append({"kind": match.group(1).upper(), "text": cells[0], "owner": blank(cells[1]),
                         "due": blank(cells[2])})
-    return " ".join(" ".join(kept).split()), records[:MAX_RECORDS]
+    return " ".join(" ".join(kept).split()), records[:MAX_RECORDS], resolves[:MAX_OFFERED]
 
 
 def needs_summary(record: dict) -> bool:
@@ -133,27 +152,47 @@ def needs_summary(record: dict) -> bool:
             or "records" not in record)
 
 
-def ask_item(cfg: Config, doc: str, text: str) -> str:
+def item_prompt(cfg: Config, state: State, doc: str, text: str) -> str:
+    """What to ask the model about one item. Reads the state, so it is built by the thread that owns it."""
+    record = state.items.get(doc, {})
+    note = record.get("base") or doc
+    offered = [r for r in ledger_rows(cfg, state)
+               if not r["done"] and r["kind"] in SETTLES and r["topic"] == record.get("topic") and r["note"] != note]
+    entries = "\n".join(f"{r['id']} | {r['kind']} | {r['text']}" for r in offered[-MAX_OFFERED:])
+    return ITEM_PROMPT.format(doc=doc, text=" ".join(text.split()[:ITEM_WORDS]),
+                              date=record.get("date") or record.get("filed", "")[:10] or date.today().isoformat(),
+                              open=OPEN_PROMPT.format(entries=entries) if entries else "")
+
+
+def ask_item(cfg: Config, prompt: str) -> str:
     """The model's answer for one item. Touches no state, so several can be asked at a time."""
-    prompt = ITEM_PROMPT.format(doc=doc, text=" ".join(text.split()[:ITEM_WORDS]))
     return llms.complete(cfg.models["summarize"], prompt, backends=cfg.backends)
 
 
 def keep_item(state: State, doc: str, answer: str) -> None:
     record = state.items[doc]
-    record["summary"], record["records"] = parse_item(answer)
+    record["summary"], record["records"], record["resolves"] = parse_item(answer)
     record["summary_hash"] = record.get("hash", "")
 
 
 def summarize_item(cfg: Config, state: State, doc: str, text: str) -> bool:
     if not needs_summary(state.items[doc]):
         return False
-    keep_item(state, doc, ask_item(cfg, doc, text))
+    keep_item(state, doc, ask_item(cfg, item_prompt(cfg, state, doc, text)))
     return True
 
 
+def _due(text: str) -> "date | None":
+    try:
+        return date.fromisoformat(text.strip()[:10]) if re.match(r"\s*\d{4}-\d{2}-\d{2}\b", text) else None
+    except ValueError:
+        return None
+
+
 def ledger_rows(cfg: Config, state: State) -> list[dict[str, Any]]:
-    """Every decision, action item, open question and risk the notes hold: open ones first, oldest first."""
+    """Every decision, action item, open question and risk the notes hold: open ones first, overdue ones
+    before the rest, then oldest first. An entry is done when the user ticked it off, or when a later
+    note settled it and the user has not reopened it."""
     rows: dict[str, dict[str, Any]] = {}
     today = date.today()
     for doc, rec in state.items.items():
@@ -167,10 +206,23 @@ def ledger_rows(cfg: Config, state: State) -> list[dict[str, Any]]:
                 age = 0
             rows.setdefault(key, {"id": key, "kind": entry["kind"], "text": entry["text"],
                                   "owner": entry.get("owner", ""), "due": entry.get("due", ""),
-                                  "topic": rec.get("topic", ""), "doc": doc, "filed": filed, "age_days": age,
-                                  "link": _vault_link(cfg, rec.get("source", "")),
-                                  "done": key in state.done, "done_on": state.done.get(key, "")})
-    return sorted(rows.values(), key=lambda r: (r["done"], KINDS.index(r["kind"]), r["filed"], r["text"]))
+                                  "topic": rec.get("topic", ""), "doc": doc, "note": note, "filed": filed,
+                                  "age_days": age, "link": _vault_link(cfg, rec.get("source", "")),
+                                  "done": key in state.done, "done_on": state.done.get(key, ""),
+                                  "done_by": "", "done_how": "", "overdue": False})
+    for doc, rec in state.items.items():                   # what a later note settled
+        for settled in rec.get("resolves") or []:
+            row = rows.get(settled.get("id", ""))
+            if (row is None or row["done"] or row["id"] in state.reopened or row["kind"] not in SETTLES
+                    or row["note"] == (rec.get("base") or doc)):
+                continue
+            row.update(done=True, done_on=rec.get("date") or rec.get("filed", "")[:10], done_by=doc,
+                       done_how=settled.get("how", ""))
+    for row in rows.values():
+        due = _due(row["due"])
+        row["overdue"] = bool(due and due < today and not row["done"] and row["kind"] == "ACTION")
+    return sorted(rows.values(), key=lambda r: (r["done"], KINDS.index(r["kind"]), not r["overdue"], r["filed"],
+                                                r["text"]))
 
 
 def changes_text(cfg: Config, state: State, minutes: int) -> str:
@@ -212,7 +264,8 @@ def write_ledger(cfg: Config, state: State) -> Path:
     rows = ledger_rows(cfg, state)
     still = [r for r in rows if not r["done"]]
     out = ["# Ledger", "", "What the notes commit people to, taken from each note when it is filed.",
-           "Tick an entry off in the wiki page (Ledger, key x) or with `slim-memory wiki done <id>`.", "",
+           "Tick an entry off in the wiki page (Ledger, key x) or with `slim-memory wiki done <id>`.",
+           "A later note that settles an entry ticks it off too; `slim-memory wiki done <id> --undo` reopens it.", "",
            f"Open: {len(still)}. Done: {len(rows) - len(still)}.", ""]
     for kind in KINDS:
         mine = [r for r in rows if r["kind"] == kind]
@@ -222,7 +275,11 @@ def write_ledger(cfg: Config, state: State) -> Path:
                 "|---|---|---|---|---|---|---|"]
         for r in mine:
             source = f"[[{r['link'][:-3] if r['link'].endswith('.md') else r['link']}]]" if r["link"] else cell(r["doc"])
-            out.append(f"| {'x' if r['done'] else ''} | {cell(r['text'])} | {cell(r['owner'])} | {cell(r['due'])} | "
+            what = cell(r["text"])
+            if r["done_by"]:                               # settled by a later note: say which, and how
+                what += f" — settled by {cell(r['done_by'])}" + (f": {cell(r['done_how'])}" if r["done_how"] else "")
+            due = cell(r["due"]) + (" (overdue)" if r["overdue"] else "")
+            out.append(f"| {'x' if r['done'] else ''} | {what} | {cell(r['owner'])} | {due} | "
                        f"{cell(r['topic'])} | {source} | {r['id']} |")
         out.append("")
     path = cfg.wiki_dir / "ledger.md"
