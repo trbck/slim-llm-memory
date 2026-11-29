@@ -74,9 +74,17 @@ LINE: <one sentence, at most 25 words, saying what this topic holds>
 <one or two short paragraphs>
 ## Key points
 - <point>
-
+{open}
 Note summaries:
 {summaries}"""
+
+TOPIC_OPEN_PROMPT = """
+After the page, check these open entries of the topic against the note summaries (id | kind | what | noted on):
+{entries}
+For each one that a note of the same day or later shows to be settled (the action was done, the question
+answered, the risk gone), add a line in this form: RESOLVED | <id> | <how, in a few words>
+Leave out the ones that are still open. Do not mention these lines or the ids in the page itself.
+"""
 
 
 def _now() -> str:
@@ -225,6 +233,7 @@ def ledger_rows(cfg: Config, state: State) -> list[dict[str, Any]]:
             rows.setdefault(key, {"id": key, "kind": entry["kind"], "text": entry["text"],
                                   "owner": entry.get("owner", ""), "due": entry.get("due", ""),
                                   "topic": rec.get("topic", ""), "doc": doc, "note": note, "filed": filed,
+                                  "date": rec.get("date") or filed[:10],
                                   "age_days": age, "link": _vault_link(cfg, rec.get("source", "")),
                                   "done": key in state.done, "done_on": state.done.get(key, ""),
                                   "done_by": "", "done_how": "", "overdue": False})
@@ -236,6 +245,13 @@ def ledger_rows(cfg: Config, state: State) -> list[dict[str, Any]]:
                 continue
             row.update(done=True, done_on=rec.get("date") or rec.get("filed", "")[:10], done_by=doc,
                        done_how=settled.get("how", ""))
+    for topic, info in state.topics.items():               # what the topic's notes settle when read together
+        for settled in info.get("resolves") or []:
+            row = rows.get(settled.get("id", ""))
+            if (row is not None and not row["done"] and row["id"] not in state.reopened and row["kind"] in SETTLES
+                    and row["topic"] == topic):
+                row.update(done=True, done_on=info.get("updated", "")[:10], done_by=f"the notes on {topic}",
+                           done_how=settled.get("how", ""))
     for row in rows.values():
         due = _due(row["due"])
         row["overdue"] = bool(due and due < today and not row["done"] and row["kind"] == "ACTION")
@@ -328,7 +344,8 @@ def topic_stale(cfg: Config, state: State, topic: str) -> bool:
 
 def _summaries(cfg: Config, state: State, topic: str) -> str:
     docs = state.docs_in(topic)
-    lines = [f"- {doc}: {state.items[doc].get('summary') or '(no summary yet)'}" for doc in docs]
+    lines = [f"- {doc} ({state.items[doc].get('date') or state.items[doc].get('filed', '')[:10]}): "
+             f"{state.items[doc].get('summary') or '(no summary yet)'}" for doc in docs]
     if sum(len(line.split()) for line in lines) <= TOPIC_WORDS:
         return "\n".join(lines)
     groups = []
@@ -380,7 +397,12 @@ def topic_prompt(cfg: Config, state: State, topic: str) -> "str | None":
         return None
     if not topic_stale(cfg, state, topic):
         return None
-    return TOPIC_PROMPT.format(topic=topic, summaries=_summaries(cfg, state, topic))
+    # entries this same check settled last time are judged again: its old answer is replaced by the new one
+    still = [r for r in ledger_rows(cfg, state) if r["topic"] == topic and r["kind"] in SETTLES
+             and (not r["done"] or r["done_by"] == f"the notes on {topic}")]
+    entries = "\n".join(f"{r['id']} | {r['kind']} | {r['text']} | {r['date']}" for r in still[-MAX_OFFERED:])
+    return TOPIC_PROMPT.format(topic=topic, summaries=_summaries(cfg, state, topic),
+                               open=TOPIC_OPEN_PROMPT.format(entries=entries) if entries else "")
 
 
 def ask_topic(cfg: Config, prompt: str) -> str:
@@ -439,9 +461,17 @@ def render_topic(cfg: Config, state: State, topic: str, *, force: bool = False,
 
 
 def keep_topic(cfg: Config, state: State, topic: str, answer: str) -> None:
-    line, body = _shape(answer)
+    page, resolves = [], []
+    for raw in answer.splitlines():
+        settled = RESOLVED.match(raw)
+        if settled:
+            resolves.append({"id": settled.group(1).lower(), "how": " ".join((settled.group(2) or "").split())[:200]})
+        else:
+            page.append(raw)
+    line, body = _shape("\n".join(page))
     state.topics.setdefault(topic, {})
-    state.topics[topic].update(line=line, body=body, page_hash=_fingerprint(state, topic), updated=_now())
+    state.topics[topic].update(line=line, body=body, page_hash=_fingerprint(state, topic), updated=_now(),
+                               resolves=resolves[:MAX_OFFERED])
     render_topic(cfg, state, topic, force=True)
 
 

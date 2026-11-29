@@ -153,3 +153,36 @@ def test_ledger_command_narrows_by_owner_topic_and_overdue(cfg, vault, capsys):
     assert texts("--owner", "marta") == ["Map the steps"] == texts("--overdue")
     assert texts("--topic", "hr") == ["Who orders badges?"]
     assert "Who approves invoices above 10k?" in texts("--all") and "Who approves invoices above 10k?" not in texts()
+
+
+def test_notes_are_filed_oldest_first_whatever_their_names(cfg, vault, fake_llm):
+    (vault / "a.md").write_text("---\ndate: 2026-11-09\n---\ndecided: the CFO")
+    (vault / "z.md").write_text("---\ndate: 2026-11-02\n---\nwho approves invoices?")
+    sync.sync(cfg)
+    filing = [p.split("Note name: ")[1].split("\n")[0] for p, _ in fake_llm.calls if p.startswith("You are filing")]
+    assert filing == ["vault/z.md", "vault/a.md"]
+    assert rows(cfg)["Who approves invoices above 10k?"]["done_by"] == "vault/a.md"
+
+
+def test_the_topic_page_call_settles_entries_from_all_notes_of_the_topic(cfg, vault, fake_llm):
+    (vault / "a.md").write_text("who approves invoices?")
+    sync.sync(cfg)
+    entry = rows(cfg)["Who approves invoices above 10k?"]["id"]
+
+    def page(prompt):
+        if prompt.startswith("Write the page"):
+            assert f"{entry} | QUESTION | Who approves invoices above 10k? | " in prompt
+            return f"LINE: L.\n## Summary\ns\nRESOLVED | {entry} | answered in the weekly\nRESOLVED | {entry[::-1]} | x"
+        return model(prompt)
+    fake_llm.default = page
+    (vault / "a2.md").write_text("more on who approves invoices? second note")
+    sync.sync(cfg)
+    row = next(r for r in pages.ledger_rows(cfg, State.load(cfg.index_dir)) if r["id"] == entry)
+    assert row["done"] and row["done_by"] == "the notes on finance" and row["done_how"] == "answered in the weekly"
+    text = (cfg.topics_dir / "finance.md").read_text()
+    assert "RESOLVED" not in text and "answered in the weekly" in text
+    assert not sync.set_done(cfg, entry, False)["done"]      # reopening holds here too
+    fake_llm.default = model                                 # the next rewrite no longer settles it
+    (vault / "a3.md").write_text("third: who approves invoices? still")
+    sync.sync(cfg)
+    assert State.load(cfg.index_dir).topics["finance"]["resolves"] == []

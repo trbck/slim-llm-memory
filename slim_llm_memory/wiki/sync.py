@@ -158,6 +158,7 @@ def sync(cfg: Config, *, limit: "int | None" = None, only: "list[str] | None" = 
             report.skipped = scan.skipped
             new = [i for i in scan.new if wanted is None or i.doc in wanted or i.note in wanted]
             changed = [i for i in scan.changed if wanted is None or i.doc in wanted or i.note in wanted]
+            new.sort(key=organize.note_date)                 # oldest first: a later note can settle an earlier one
             if limit is not None:
                 new, left = new[:max(0, limit)], new[max(0, limit):]
                 report.pending = len(left)
