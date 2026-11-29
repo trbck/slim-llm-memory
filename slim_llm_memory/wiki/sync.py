@@ -121,8 +121,9 @@ def _write_pages(cfg: Config, state: State, topics: "set[str] | None", report: R
     finally:
         if own:
             asker.close()
+    rows = pages.ledger_rows(cfg, state)
     for topic in sorted(state.topics):                     # a ledger that changed shows on the page, no model asked
-        pages.render_topic(cfg, state, topic)
+        pages.render_topic(cfg, state, topic, rows=rows)
     pages.write_index(cfg, state)
     pages.write_filing(cfg, state)
     pages.write_ledger(cfg, state)

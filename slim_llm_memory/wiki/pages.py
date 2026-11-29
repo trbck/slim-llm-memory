@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 from datetime import date, datetime, timedelta
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -123,10 +124,19 @@ def _read(path: Path) -> "str | None":
         return None
 
 
+@lru_cache(maxsize=65536)
+def _inside_vault(vault: str, source: str) -> str:
+    """A source's path inside the vault, or nothing. Asked for every ledger row and every listed source,
+    and each answer takes four looks at the disk, so it is kept."""
+    if source and notes.inside(Path(vault), Path(source)):
+        return Path(source).resolve().relative_to(Path(vault).resolve()).as_posix()
+    return ""
+
+
 def link(cfg: Config, doc: str, source: str) -> str:
     """An Obsidian link for notes inside the vault, the plain path for anything else."""
-    if source and notes.inside(cfg.vault, Path(source)):
-        rel = Path(source).resolve().relative_to(cfg.vault.resolve()).as_posix()
+    rel = _inside_vault(str(cfg.vault), source)
+    if rel:
         return f"[[{rel[:-3] if rel.endswith('.md') else rel}]]"
     return f"`{source or doc}`"
 
@@ -377,10 +387,10 @@ def ask_topic(cfg: Config, prompt: str) -> str:
     return llms.complete(cfg.models["summarize"], prompt, backends=cfg.backends)
 
 
-def ledger_section(cfg: Config, state: State, topic: str) -> str:
+def ledger_section(cfg: Config, state: State, topic: str, rows: "list[dict[str, Any]] | None" = None) -> str:
     """What the ledger holds for one topic, as the part of its page that needs no model: what is open,
     with owner and due date, and what was decided."""
-    rows = [r for r in ledger_rows(cfg, state) if r["topic"] == topic]
+    rows = [r for r in (ledger_rows(cfg, state) if rows is None else rows) if r["topic"] == topic]
     out: list[str] = []
     still = [r for r in rows if not r["done"] and r["kind"] != "DECISION"]
     if still:
@@ -406,14 +416,15 @@ def ledger_section(cfg: Config, state: State, topic: str) -> str:
     return "\n".join(out).strip()
 
 
-def render_topic(cfg: Config, state: State, topic: str, *, force: bool = False) -> bool:
+def render_topic(cfg: Config, state: State, topic: str, *, force: bool = False,
+                 rows: "list[dict[str, Any]] | None" = None) -> bool:
     """Write a topic's page from what the model said last time and the ledger as it is now. No model is
     asked. Returns True when the page was written."""
     info = state.topics.get(topic, {})
     docs = state.docs_in(topic)
     if not info.get("body") or not docs:
         return False
-    ledger = ledger_section(cfg, state, topic)
+    ledger = ledger_section(cfg, state, topic, rows)
     path = page_path(cfg, topic)
     if not force and info.get("ledger_hash") == notes.text_hash(ledger) and path.is_file():
         return False
@@ -444,9 +455,7 @@ def list_topics(cfg: Config, state: State) -> list[dict[str, Any]]:
 
 def _vault_link(cfg: Config, source: str) -> str:
     """The note's path inside the vault, or nothing for a file kept elsewhere."""
-    if source and notes.inside(cfg.vault, Path(source)):
-        return Path(source).resolve().relative_to(cfg.vault.resolve()).as_posix()
-    return ""
+    return _inside_vault(str(cfg.vault), source)
 
 
 def read_topic(cfg: Config, state: State, name: str) -> dict[str, Any]:
