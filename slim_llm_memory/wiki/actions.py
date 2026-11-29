@@ -145,7 +145,7 @@ def run(cfg: Config, name: "str | None" = None, *, params: "dict[str, str] | Non
             for r in rows[:MAX_LEDGER]:
                 sources.append((f"ledger, open {r['kind'].lower()} in {r['topic']}",
                                 f"{r['text']} (owner: {r['owner'] or 'not named'}, due: {r['due'] or 'not given'}, "
-                                f"noted {r['filed'][:10]})",
+                                f"noted {r['date']})",
                                 pages.link(cfg, r["doc"], state.items.get(r["doc"], {}).get("source", ""))))
         lib = organize.open_library(cfg)
         try:

@@ -138,6 +138,8 @@ Model specs: claude | claude:<model> | ollama:<model> | <backends name> | <regis
 Rules: writes only under <vault>/<folder>/ (default _wiki). Item names are "<source label>/<relative path>"
 or "inbox/<file>". Topic names are lowercase, at most "group/topic"; the store and page file use "--" for "/".
 Generated pages keep model text between <!-- wiki:begin --> and <!-- wiki:end -->; text outside is the user's.
+Ledger (ledger.md, `wiki ledger [--all --owner X --topic T --overdue]`, `wiki done <id> [--undo]`): rows have id, kind,
+text, owner, due, overdue, done, done_by, done_how; a later note settles an open action, question or risk (done_by names it).
 `topic:` frontmatter in a note files and pins it. One writer at a time per vault (wiki.lock names the holder).
 
 MCP tools (slim-memory wiki mcp [--read-only]): wiki_search(question, k=6, topics=None), wiki_topics(),
