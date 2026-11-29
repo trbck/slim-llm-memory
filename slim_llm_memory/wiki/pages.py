@@ -49,7 +49,13 @@ These entries from earlier notes on the same topic are still open (id | kind | w
 {entries}
 When this note shows that one of them is settled (the action was done, the question answered, the risk
 gone), add a line in this form: RESOLVED | <id> | <how, in a few words>
+A decision that answers one of them is still listed as a DECISION line of its own.
 When this note only repeats one of them, do not list it again.
+"""
+
+SETTLED_PROMPT = """
+These were settled by earlier notes. Do not list them again unless this note opens them again:
+{entries}
 """
 
 GROUP_PROMPT = """These are summaries of notes on the topic "{topic}". Condense them into at most 150 words,
@@ -156,12 +162,14 @@ def item_prompt(cfg: Config, state: State, doc: str, text: str) -> str:
     """What to ask the model about one item. Reads the state, so it is built by the thread that owns it."""
     record = state.items.get(doc, {})
     note = record.get("base") or doc
-    offered = [r for r in ledger_rows(cfg, state)
-               if not r["done"] and r["kind"] in SETTLES and r["topic"] == record.get("topic") and r["note"] != note]
-    entries = "\n".join(f"{r['id']} | {r['kind']} | {r['text']}" for r in offered[-MAX_OFFERED:])
+    rows = [r for r in ledger_rows(cfg, state)
+            if r["kind"] in SETTLES and r["topic"] == record.get("topic") and r["note"] != note]
+    offered = "\n".join(f"{r['id']} | {r['kind']} | {r['text']}" for r in [r for r in rows if not r["done"]][-MAX_OFFERED:])
+    settled = "\n".join(f"- {r['text']}" for r in [r for r in rows if r["done"]][-MAX_OFFERED:])
     return ITEM_PROMPT.format(doc=doc, text=" ".join(text.split()[:ITEM_WORDS]),
                               date=record.get("date") or record.get("filed", "")[:10] or date.today().isoformat(),
-                              open=OPEN_PROMPT.format(entries=entries) if entries else "")
+                              open=(OPEN_PROMPT.format(entries=offered) if offered else "")
+                              + (SETTLED_PROMPT.format(entries=settled) if settled else ""))
 
 
 def ask_item(cfg: Config, prompt: str) -> str:
