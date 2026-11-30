@@ -67,8 +67,16 @@ def test_batches_the_marker_of_the_multilingual_model_and_only_the_inputs_the_mo
 def test_unknown_model_names_and_folders_without_a_model_say_what_is_wrong(tmp_path):
     with pytest.raises(ValueError, match="unknown ONNX model"):
         Embedder.onnx("no-such-alias")
+    pytest.importorskip("onnxruntime")
     with pytest.raises(EmbedderError, match="has no model.onnx"):
         Embedder.onnx(str(tmp_path))
+
+
+def test_without_the_packages_the_error_says_how_to_install_them(monkeypatch):
+    import sys
+    monkeypatch.setitem(sys.modules, "onnxruntime", None)    # as if it were not installed
+    with pytest.raises(EmbedderError, match=r'pip install "slim-llm-memory\[onnx\]"'):
+        Embedder.onnx("minilm").embed(["x"])
 
 
 def test_a_model_that_cannot_be_fetched_names_the_folder_to_fill_by_hand(tmp_path, monkeypatch):
