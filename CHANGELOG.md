@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Embeddings without Ollama: `pip install "slim-llm-memory[onnx]"`, then `embedder="onnx:minilm"`
+  (English) or `"onnx:multilingual"` (multilingual-e5-small). A question is embedded in 7 to 30 ms
+  instead of about 770 ms on a CPU.
+- `embedder="auto"`: the embedder an index was built with; for a new index ONNX when installed, in
+  the model that fits the language, else Ollama. New wiki vaults are set to `auto`, and
+  `wiki status` names the embedder in use.
+
 ## 0.4.0 — 2026-11-30
 
 - Wiki ledger: a later note settles an earlier open action, question or risk. The entry is ticked off

@@ -117,8 +117,9 @@ def test_auto_keeps_the_embedder_an_index_was_built_with(tmp_path, monkeypatch):
 def test_real_models_rank_the_right_text_first():
     for model, texts in (("minilm", ["How do I get my money back?", "Refunds are issued within 30 days.",
                                      "The staging server was down."]),
-                         ("multilingual", ["Wie bekomme ich mein Geld zurück?", "Rückerstattungen erfolgen innerhalb "
-                                           "von 30 Tagen.", "Der Server war zwei Stunden nicht erreichbar."])):
+                         ("multilingual", ["Wie bekomme ich mein Geld zurück?",
+                                           "Rückerstattungen erfolgen innerhalb von 30 Tagen.",
+                                           "Der Server war zwei Stunden nicht erreichbar."])):
         q, right, wrong = np.array(Embedder.onnx(model).embed(texts))
         assert q @ right > q @ wrong and abs(np.linalg.norm(q) - 1) < 1e-4
 
