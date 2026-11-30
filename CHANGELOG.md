@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 — 2026-11-30
 
 - Wiki ledger: a later note settles an earlier open action, question or risk. The entry is ticked off
   with the note that did it and the reason; `wiki done <id> --undo` reopens it for good. No extra model
