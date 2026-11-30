@@ -127,3 +127,19 @@ def test_include_may_be_one_string(tmp_path):
 def test_seed_topic_names_are_cleaned(tmp_path):
     (tmp_path / "wiki.toml").write_text(BASE + '[topics]\n"Features/Check Out" = "d"\n')
     assert config.load(tmp_path).topics == {"features/check-out": "d"}
+
+
+def test_auto_embedder_goes_by_the_language_of_the_waiting_notes_and_then_stays(vault, fake_llm, monkeypatch):
+    from slim_llm_memory import embed
+    from slim_llm_memory.wiki import config, organize, sync
+    fake_llm.default = '{"topic": "team/a", "reason": "r"}\nLINE: L.\n## Summary\ns'
+    (vault / "wiki.toml").write_text((vault / "wiki.toml").read_text().replace('embedder = "noop:64"', 'embedder = "auto"'))
+    (vault / "a.md").write_text("Die Besprechung ist am Montag und wir müssen den Bericht an das Team schicken. " * 3)
+    monkeypatch.setattr(embed, "pick", lambda sample=None: "noop:8" if embed.looks_english(sample) else "noop:16")
+    cfg = config.load(vault)
+    assert sync.status(cfg)["embedder"] == "auto"
+    sync.sync(cfg)
+    assert sync.status(cfg)["embedder"] == "noop:16" == organize.embedder_spec(cfg)
+    (vault / "b.md").write_text("The meeting is on Monday and we have to send the report to the team for review. " * 3)
+    assert sync.sync(cfg).filed == 1                         # an English note later does not change the index
+    assert embed.recorded(cfg.index_dir / "topics") == "noop:16"

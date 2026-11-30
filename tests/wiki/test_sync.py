@@ -183,7 +183,7 @@ def test_embedder_down_is_one_line_not_a_traceback(vault, fake_llm, capsys, monk
     from slim_llm_memory.embed import EmbedderError
     from slim_llm_memory.wiki import organize
 
-    def down(cfg):
+    def down(cfg, state=None):
         raise EmbedderError("cannot reach Ollama at http://localhost:11434")
     monkeypatch.setattr(organize, "open_library", down)
     (vault / "a.md").write_text("text")

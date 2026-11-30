@@ -30,7 +30,10 @@ act       = "claude"          # default for actions
 # "claude" sends note text to Anthropic. "ollama:qwen2.5:7b-instruct" keeps a job on this machine.
 
 [index]
-embedder  = "ollama:nomic-embed-text"
+# auto: the embedder the index was built with; for a new wiki, the in-process ONNX model that fits the
+# language of your notes when `pip install "slim-llm-memory[onnx]"` was done, else Ollama.
+# Or name one: "onnx:minilm" (English), "onnx:multilingual", "ollama:nomic-embed-text".
+embedder  = "auto"
 min_score = 0.3
 
 [sync]

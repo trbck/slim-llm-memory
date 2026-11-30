@@ -35,8 +35,24 @@ lowercase, and may have one group in front, like "features/checkout".
 Answer with JSON only: {{"topic": "<name>", "reason": "<one line>"}}"""
 
 
-def open_library(cfg: Config) -> Library:
-    return library(cfg.index_dir / "topics", embedder=cfg.embedder)
+SAMPLE = 40
+
+
+def embedder_spec(cfg: Config, state: "State | None" = None) -> str:
+    """The embedder this wiki's index uses. With ``embedder = "auto"`` that is the one the index was
+    built with; a wiki without an index picks one by the language of the notes that wait."""
+    if cfg.embedder != "auto":
+        return cfg.embedder
+    from .. import embed
+    found = embed.recorded(cfg.index_dir / "topics")
+    if found:
+        return found
+    sample = [item.text for item in ingest.scan(cfg, state).new[:SAMPLE]] if state is not None else None
+    return embed.pick(sample)
+
+
+def open_library(cfg: Config, state: "State | None" = None) -> Library:
+    return library(cfg.index_dir / "topics", embedder=embedder_spec(cfg, state))
 
 
 def known_topics(cfg: Config, state: State) -> dict[str, str]:
