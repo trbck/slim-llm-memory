@@ -86,6 +86,24 @@ def choose_topic(cfg: Config, state: State, lib: Library, item: Item) -> tuple[s
     return UNSORTED, "model gave no usable topic"
 
 
+DATED = re.compile(r"(?<!\d)(\d{4}-\d{2}-\d{2})(?!\d)")
+
+
+def note_date(item: Item) -> str:
+    """The day a note is from: its frontmatter, else a date in its file name, else when the file last changed."""
+    for value in (item.front.get("date", ""), item.front.get("added", ""), item.path.name):
+        match = DATED.search(str(value))
+        if match:
+            try:
+                return datetime.strptime(match.group(1), "%Y-%m-%d").date().isoformat()
+            except ValueError:
+                pass
+    try:
+        return datetime.fromtimestamp(item.path.stat().st_mtime).date().isoformat()
+    except OSError:
+        return datetime.now().date().isoformat()
+
+
 def _store(lib: Library, topic: str):
     return lib.topic(notes.topic_file(topic))
 
@@ -98,7 +116,7 @@ def file_item(cfg: Config, state: State, lib: Library, item: Item) -> str:
     topic, reason = choose_topic(cfg, state, lib, item)
     _store(lib, topic).add({item.doc: item.text})
     state.items[item.doc] = {"hash": item.hash, "topic": topic, "pinned": reason == "set in the note",
-                             "reason": reason, "source": item.source, "filed": _now(),
+                             "reason": reason, "source": item.source, "filed": _now(), "date": note_date(item),
                              "summary": "", "summary_hash": "", "part": item.part, "base": item.note}
     _ensure_topic(state, topic)
     return topic
@@ -113,7 +131,7 @@ def refresh_item(cfg: Config, state: State, lib: Library, item: Item) -> str:
         store = _store(lib, record["topic"])
         store.forget(item.doc)
         store.add({item.doc: item.text})
-    record.update(hash=item.hash, summary="", summary_hash="")
+    record.update(hash=item.hash, summary="", summary_hash="", date=note_date(item))
     return record["topic"]
 
 

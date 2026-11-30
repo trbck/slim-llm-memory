@@ -42,12 +42,17 @@ def slug(text: str, max_len: int = 60) -> str:
     return out or "untitled"
 
 
+RESERVED = frozenset(["con", "prn", "aux", "nul", *(f"com{n}" for n in range(1, 10)), *(f"lpt{n}" for n in range(1, 10))])
+
+
 def clean_topic(name: str) -> str:
     """A model- or user-given topic name made safe: at most ``group/topic``, lowercase, no path tricks."""
     parts = []
     for raw in str(name).strip().split("/"):
         part = re.sub(r"-{2,}", "-", re.sub(r"[^a-z0-9_-]", "", raw.strip().lower().replace(" ", "-")))
         part = part.strip("-_")[:TOPIC_PART_MAX].strip("-_")       # "--" is the group separator in file names
+        if part in RESERVED:                                       # Windows cannot hold a file named con.md
+            part += "-topic"
         if part:
             parts.append(part)
     return "/".join(parts[:2])

@@ -258,7 +258,7 @@ vault/
   wiki.toml                 models, sources, seed topics, actions
   _wiki/
     inbox/                  one file per paste or upload (text: .md .txt .vtt)
-    topics/<name>.md        summary, key points, open questions, sources
+    topics/<name>.md        summary, key points, what is open, decisions, what was settled, sources
     actions/<date>-<action>.md
     index.md                topics, most recently changed first
     filing.md               where each item went and why
@@ -325,11 +325,22 @@ parallel = 4                  # model calls at a time for summaries and topic pa
   for a CLI that does not read stdin) or a web endpoint (`url`, `model`, `key_env`, and
   `key_header = "api-key"` for Azure). Use its name in `[models]`, an action or a theme.
 - **Ledger.** Filing a note also takes its action items, decisions, open questions and risks, each
-  with owner and due date as the note words them. They are listed in `ledger.md`, in the Ledger view
-  and by `wiki ledger`. `wiki done <id>` (or `x` in the page) ticks one off; the tick survives syncs.
+  with owner and due date. A due date is written as `2026-12-05` when the note lets the model work it
+  out (a note's day comes from `date:` in its frontmatter, a date in its file name, or the file's
+  time), and an action past its date is marked overdue and listed first. They are listed in
+  `ledger.md`, in the Ledger view, on each topic's page and by `wiki ledger` (`--owner`, `--topic`,
+  `--overdue`). `wiki done <id>` (or `x` in the page) ticks one off; the tick survives syncs.
   An entry's wording decides its id, so a note rewritten in other words reopens it.
+- **Later notes settle earlier ones.** When a note reports an action as done, answers an open question
+  or removes a risk, the entry is ticked off with the note that did it and the reason, for example
+  "Who approves invoices above 10,000 EUR? — settled by 2026-11-09 notes finance weekly: the CFO
+  approves them". This costs no extra model call: the open entries of the topic ride along with the
+  summary and the topic page. Notes are filed oldest first, and the topic page checks its notes
+  together, so the order they arrive in does not matter. A decision is never settled. If the model got
+  one wrong, `wiki done <id> --undo` reopens it and it stays open. On a test vault of 13 notes with 9
+  settled points, the ledger went from 27 open entries to 15 open and 9 to 11 settled, none wrongly.
 - **What is new.** `wiki new --days 1` prints what was filed lately, by topic, with the ledger entries
-  that came with it, and asks no model. An action with `days = N` works only from those notes. For a
+  that came with it and the ones those notes settled, and asks no model. An action with `days = N` works only from those notes. For a
   digest every morning: `0 7 * * 1-5 slim-memory wiki sync --vault ~/vault && slim-memory wiki run
   daily-digest --vault ~/vault` in cron.
 - **Unchanged material costs nothing.** A second `sync` makes no model call and embeds nothing, and

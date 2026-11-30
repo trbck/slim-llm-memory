@@ -45,6 +45,9 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("topic")
     command = add("ledger", "action items, decisions, open questions and risks taken from the notes, as JSON")
     command.add_argument("--all", action="store_true", help="include entries that are ticked off")
+    command.add_argument("--owner", default="", help="only entries whose owner holds this text")
+    command.add_argument("--topic", default="", help="only entries of this topic")
+    command.add_argument("--overdue", action="store_true", help="only action items past their due date")
     command = add("done", "tick a ledger entry off by its id")
     command.add_argument("id")
     command.add_argument("--undo", action="store_true", help="reopen the entry")
@@ -105,7 +108,10 @@ def _run(args: argparse.Namespace, extra: list[str]) -> int:
         from . import pages
         from .state import State
         rows = pages.ledger_rows(cfg, State.load(cfg.index_dir))
-        print(json.dumps([r for r in rows if args.all or not r["done"]], indent=1))
+        print(json.dumps([r for r in rows if (args.all or not r["done"])
+                          and args.owner.lower() in r["owner"].lower()
+                          and (not args.topic or r["topic"] == args.topic)
+                          and (not args.overdue or r["overdue"])], indent=1))
         return 0
     if args.command == "done":
         print(json.dumps(sync.set_done(cfg, args.id, not args.undo)))

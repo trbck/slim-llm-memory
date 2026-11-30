@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.0 — 2026-11-30
+
+- Wiki ledger: a later note settles an earlier open action, question or risk. The entry is ticked off
+  with the note that did it and the reason; `wiki done <id> --undo` reopens it for good. No extra model
+  call: the topic's open entries ride along with the summary and the topic page. Notes are filed
+  oldest first.
+- Wiki ledger: due dates as `YYYY-MM-DD` where the note allows it, overdue actions marked and listed
+  first, `wiki ledger --owner/--topic/--overdue`.
+- Wiki topic pages show what is open, what was decided and what was settled, from the ledger, and
+  follow a tick without a model call. `wiki new` lists what the new notes settled.
+- Wiki speed: the ledger of 6000 entries builds in 0.4 s (was 3 to 5 s).
+
 ## 0.3.0 — 2026-11-29
 
 - **Wiki knowledge base** (`slim-memory wiki ...`, subpackage `slim_llm_memory.wiki`): an LLM-kept

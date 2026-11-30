@@ -121,6 +121,9 @@ def _write_pages(cfg: Config, state: State, topics: "set[str] | None", report: R
     finally:
         if own:
             asker.close()
+    rows = pages.ledger_rows(cfg, state)
+    for topic in sorted(state.topics):                     # a ledger that changed shows on the page, no model asked
+        pages.render_topic(cfg, state, topic, rows=rows)
     pages.write_index(cfg, state)
     pages.write_filing(cfg, state)
     pages.write_ledger(cfg, state)
@@ -136,7 +139,8 @@ def sync(cfg: Config, *, limit: "int | None" = None, only: "list[str] | None" = 
         asker = _Asker(cfg.parallel)
 
         def summarize(doc: str, text: str) -> None:        # the answer comes while filing goes on
-            asker.ask(lambda: pages.ask_item(cfg, doc, text), lambda answer: pages.keep_item(state, doc, answer))
+            prompt = pages.item_prompt(cfg, state, doc, text)
+            asker.ask(lambda: pages.ask_item(cfg, prompt), lambda answer: pages.keep_item(state, doc, answer))
 
         def settle(*, wait: bool = False) -> None:
             try:
@@ -154,6 +158,7 @@ def sync(cfg: Config, *, limit: "int | None" = None, only: "list[str] | None" = 
             report.skipped = scan.skipped
             new = [i for i in scan.new if wanted is None or i.doc in wanted or i.note in wanted]
             changed = [i for i in scan.changed if wanted is None or i.doc in wanted or i.note in wanted]
+            new.sort(key=organize.note_date)                 # oldest first: a later note can settle an earlier one
             if limit is not None:
                 new, left = new[:max(0, limit)], new[max(0, limit):]
                 report.pending = len(left)
@@ -246,10 +251,15 @@ def set_done(cfg: Config, entry: str, done: bool = True) -> dict[str, Any]:
         row = next((r for r in pages.ledger_rows(cfg, state) if r["id"] == entry), None)
         if row is None:
             raise WikiError(f"no such ledger entry: {entry} (ids are in the last column of ledger.md)")
+        today = datetime.now().date().isoformat()
         if done:
-            state.done[entry] = datetime.now().date().isoformat()
+            if state.reopened.pop(entry, None) is None and not row["done"]:
+                state.done[entry] = today              # reopened before: the note that settled it counts again
         else:
             state.done.pop(entry, None)
+            if row["done_by"]:                             # a later note settled it: the user's word wins
+                state.reopened[entry] = today
+        pages.render_topic(cfg, state, row["topic"])
         state.save()
         pages.write_ledger(cfg, state)
     return next(r for r in pages.ledger_rows(cfg, state) if r["id"] == entry)

@@ -23,6 +23,7 @@ from . import WikiError, actions, ingest, notes, pages, readers, sync
 from .config import Config
 from .state import State
 
+DRAIN = 32 * 1024 * 1024                                   # a body up to this size is read and dropped before the 413
 MAX_BODY = 5 * 1024 * 1024                                 # an uploaded file may be about 3.5 MB: base64 adds a third
 KEEP = 20
 CSP = ("default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; "
@@ -348,6 +349,12 @@ class _Handler(BaseHTTPRequestHandler):
             if length < 0:
                 raise _Refused(400, "bad Content-Length")
             if length > MAX_BODY:
+                left = length if length <= DRAIN else 0    # take what the browser is still sending and drop it:
+                while left > 0:                            # on Windows an answer sent before that reaches no one
+                    chunk = self.rfile.read(min(left, 65536))
+                    if not chunk:
+                        break
+                    left -= len(chunk)
                 raise _Refused(413, "more than 5 MB; split the text or the file")
             try:
                 body = json.loads(self.rfile.read(length).decode("utf-8"))
