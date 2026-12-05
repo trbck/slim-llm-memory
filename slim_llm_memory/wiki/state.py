@@ -58,9 +58,9 @@ class State:
     def save(self) -> None:
         self.index_dir.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=self.index_dir, prefix=".state-")
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({"items": self.items, "topics": self.topics, "last_sync": self.last_sync,
-                       "done": self.done, "reopened": self.reopened}, f, indent=1)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:   # no indent: sync saves after every note, and an
+            f.write(json.dumps({"items": self.items, "topics": self.topics,   # indented dump is ten times slower
+                                "last_sync": self.last_sync, "done": self.done, "reopened": self.reopened}))
         osfile.replace(tmp, self.index_dir / STATE_NAME)
 
     def docs_in(self, topic: str) -> list[str]:

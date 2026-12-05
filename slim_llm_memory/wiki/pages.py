@@ -180,8 +180,8 @@ def item_prompt(cfg: Config, state: State, doc: str, text: str) -> str:
     """What to ask the model about one item. Reads the state, so it is built by the thread that owns it."""
     record = state.items.get(doc, {})
     note = record.get("base") or doc
-    rows = [r for r in ledger_rows(cfg, state)
-            if r["kind"] in SETTLES and r["topic"] == record.get("topic") and r["note"] != note]
+    rows = [r for r in ledger_rows(cfg, state, record.get("topic") or "")
+            if r["kind"] in SETTLES and r["note"] != note]
     offered = "\n".join(f"{r['id']} | {r['kind']} | {r['text']}" for r in [r for r in rows if not r["done"]][-MAX_OFFERED:])
     settled = "\n".join(f"- {r['text']}" for r in [r for r in rows if r["done"]][-MAX_OFFERED:])
     return ITEM_PROMPT.format(doc=doc, text=" ".join(text.split()[:ITEM_WORDS]),
@@ -215,13 +215,15 @@ def _due(text: str) -> "date | None":
         return None
 
 
-def ledger_rows(cfg: Config, state: State) -> list[dict[str, Any]]:
+def ledger_rows(cfg: Config, state: State, topic: "str | None" = None) -> list[dict[str, Any]]:
     """Every decision, action item, open question and risk the notes hold: open ones first, overdue ones
     before the rest, then oldest first. An entry is done when the user ticked it off, or when a later
-    note settled it and the user has not reopened it."""
+    note settled it and the user has not reopened it. With ``topic``, only the entries of that topic."""
     rows: dict[str, dict[str, Any]] = {}
     today = date.today()
     for doc, rec in state.items.items():
+        if topic is not None and rec.get("topic") != topic:
+            continue
         note = rec.get("base") or doc
         for entry in rec.get("records") or []:
             key = notes.text_hash(f"{note}|{entry['kind']}|{' '.join(entry['text'].lower().split())}")[:10]
@@ -269,7 +271,8 @@ def changes_text(cfg: Config, state: State, minutes: int) -> str:
     out = [f"# New in the last {span}", ""]
     if not docs:
         return "\n".join(out + [f"Nothing was filed since {since.replace('T', ' ')}."])
-    entries = [r for r in ledger_rows(cfg, state) if r["doc"] in set(docs) and not r["done"]]
+    filed, rows = set(docs), ledger_rows(cfg, state)       # built once: both are asked for every row below
+    entries = [r for r in rows if r["doc"] in filed and not r["done"]]
     out += [f"{len(docs)} items filed since {since.replace('T', ' ')}; {len(entries)} open ledger entries came with them.", ""]
     for kind in KINDS:
         mine = [r for r in entries if r["kind"] == kind]
@@ -279,7 +282,7 @@ def changes_text(cfg: Config, state: State, minutes: int) -> str:
                 who = ", ".join(x for x in (r["owner"], r["due"]) if x)
                 out.append(f"- {r['text']}{f' ({who})' if who else ''} — {r['topic']}")
             out.append("")
-    settled = [r for r in ledger_rows(cfg, state) if r["done_by"] in set(docs)]
+    settled = [r for r in rows if r["done_by"] in filed]
     if settled:
         out += ["## Settled by these notes", ""]
         for r in settled:
