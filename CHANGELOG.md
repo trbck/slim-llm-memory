@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Wiki front end, Ask view (`Alt+7`): the next steps of a role, read from the ledger without a model
+  (everyone, an owner the ledger names, or a role from `wiki.toml`), and a chat that answers from that
+  role's open entries and the notes, with each citation linked to its note. New routes: `/api/roles`,
+  `/api/next`, `/api/chat`.
+- Wiki front end: `f` filters the topics, pages, ledger and next steps; the status bar counts open and
+  overdue steps; `n` and `/` put the cursor in their box from any view.
+- Faster wiki sync: 400 notes with an instant model in 11.8 s instead of 32.9 s. The state file is
+  written compact (it was the slow part: one indented dump per note), and filing a note builds the
+  ledger of its own topic only. The changes page takes 16 ms instead of 49 ms.
 - Embeddings without Ollama: `pip install "slim-llm-memory[onnx]"`, then `embedder="onnx:minilm"`
   (English) or `"onnx:multilingual"` (multilingual-e5-small). A question is embedded in 7 to 30 ms
   instead of about 770 ms on a CPU.

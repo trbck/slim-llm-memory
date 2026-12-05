@@ -5,6 +5,8 @@ It follows the rules of the sibling ``ui`` kit without importing it: the kit's `
 shortcut, a Ctrl/Cmd+K palette that lists the last used commands first, the view and the selection in
 the address bar, no motion, and text from the vault shown through ``textContent`` only: pages are
 drawn as headings, lists, tables and links built node by node, never as markup from the vault.
+The Ask view follows the kit's agent panel: a conversation that survives a reload, with what the
+agent read listed under each answer.
 """
 
 PAGE = r"""<!doctype html>
@@ -64,7 +66,7 @@ body {
   font: 13px/1.4 var(--ui-font);
   font-variant-numeric: tabular-nums;
 }
-button, input, textarea { font: inherit; color: inherit; }
+button, input, textarea, select { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--ui-accent); outline-offset: -2px; }
 [hidden] { display: none !important; }
 .ui-kbd {
@@ -111,7 +113,13 @@ a.btn { color: inherit; text-decoration: none; }
 .btn:disabled { opacity: 0.6; cursor: default; }
 .panel { background: var(--ui-panel); border: 1px solid var(--ui-line); border-radius: 6px; }
 .panel > h2 { font-size: 12px; margin: 0; padding: 0 10px; height: var(--ui-row); line-height: var(--ui-row);
-              border-bottom: 1px solid var(--ui-line); color: var(--ui-fg-muted); font-weight: 600; }
+              border-bottom: 1px solid var(--ui-line); color: var(--ui-fg-muted); font-weight: 600;
+              display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.panel > h2 > span { overflow: hidden; text-overflow: ellipsis; }
+.filter { margin-left: auto; flex: 0 1 36%; min-width: 60px; height: 20px; padding: 0 6px; font-weight: 400;
+          background: var(--ui-bg); border: 1px solid var(--ui-line); border-radius: 4px; }
+.pick { flex: 1; min-width: 0; height: var(--ui-row); padding: 0 6px; background: var(--ui-bg);
+        border: 1px solid var(--ui-line-strong); border-radius: 4px; }
 .pad { padding: 10px; }
 .field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .field label { font-size: 12px; color: var(--ui-fg-muted); }
@@ -160,6 +168,25 @@ a.btn { color: inherit; text-decoration: none; }
        flex-wrap: wrap; }
 .bar .grow { flex: 1; min-width: 0; }
 
+.log { display: flex; flex-direction: column; gap: 12px; padding: 12px 14px; }
+.msg { max-width: 84ch; overflow-wrap: anywhere; }
+.msg.user { align-self: flex-end; background: var(--ui-select); border-radius: 6px; padding: 6px 10px;
+            white-space: pre-wrap; }
+.msg.user .as { display: block; font-size: 11px; color: var(--ui-fg-muted); }
+.msg.bot { border-left: 2px solid var(--ui-accent); padding-left: 12px; }
+.msg.bot .md { padding: 0; }
+.msg.bot .md > :last-child { margin-bottom: 0; }
+.msg .bad { color: var(--ui-down); }
+.cites { padding-top: 6px; font-size: 12px; color: var(--ui-fg-muted); }
+.cites a, .status a { color: var(--ui-accent); }
+.status a.late { color: var(--ui-down); }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; padding: 8px 10px 0; border-top: 1px solid var(--ui-line); }
+.chip { font-size: 12px; border-radius: 14px; height: 24px; }
+.ask-row { display: flex; gap: 8px; align-items: flex-end; padding: 8px 10px 10px; }
+.ask-row textarea { flex: 1; min-width: 0; height: 52px; min-height: 30px; max-height: 200px; resize: vertical;
+                    background: var(--ui-bg); border: 1px solid var(--ui-line-strong); border-radius: 4px;
+                    padding: 5px 8px; }
+
 .veil { position: fixed; inset: 0; z-index: 60; background: rgba(0, 0, 0, 0.35);
         display: flex; justify-content: center; align-items: flex-start; padding: 12vh 12px 12px; }
 .sheet { width: 100%; max-width: 560px; max-height: 70vh; display: flex; flex-direction: column;
@@ -175,6 +202,8 @@ a.btn { color: inherit; text-decoration: none; }
   .nav a { flex: 1; justify-content: center; gap: 6px; padding: 0 6px; }
   .split { grid-template-columns: minmax(0, 1fr); height: auto; }
   .split .list { max-height: 200px; }
+  .nav .ui-kbd { display: none; }
+  #view-chat .log { min-height: 240px; }
   .top .hide-narrow { display: none; }
 }
 </style>
@@ -197,6 +226,7 @@ a.btn { color: inherit; text-decoration: none; }
     <a href="#/actions" data-view="actions">Actions <span class="ui-kbd">Alt+3</span></a>
     <a href="#/wiki" data-view="wiki">Wiki <span class="ui-kbd">Alt+4</span></a>
     <a href="#/ledger" data-view="ledger">Ledger <span class="ui-kbd">Alt+5</span></a>
+    <a href="#/chat" data-view="chat">Ask <span class="ui-kbd">Alt+7</span></a>
   </nav>
 
   <main class="main" id="main" data-ui-region="content" tabindex="-1">
@@ -232,7 +262,8 @@ a.btn { color: inherit; text-decoration: none; }
 
     <section id="view-topics" class="split" hidden>
       <div class="panel">
-        <h2>Topics</h2>
+        <h2><span>Topics</span><input class="filter" id="topics-filter" placeholder="Filter  f" aria-label="Filter the topics"
+                                      autocomplete="off" spellcheck="false"></h2>
         <div class="list" id="topics" role="listbox" tabindex="0" aria-label="Topics"></div>
       </div>
       <div class="panel">
@@ -276,7 +307,8 @@ a.btn { color: inherit; text-decoration: none; }
 
     <section id="view-wiki" class="split" hidden>
       <div class="panel">
-        <h2>Pages</h2>
+        <h2><span>Pages</span><input class="filter" id="pages-filter" placeholder="Filter  f" aria-label="Filter the pages"
+                                     autocomplete="off" spellcheck="false"></h2>
         <div class="list" id="pages" role="listbox" tabindex="0" aria-label="Wiki pages"></div>
       </div>
       <div class="panel">
@@ -292,7 +324,8 @@ a.btn { color: inherit; text-decoration: none; }
 
     <section id="view-ledger" class="split" hidden>
       <div class="panel">
-        <h2 id="ledger-head">Ledger</h2>
+        <h2><span id="ledger-head">Ledger</span><input class="filter" id="ledger-filter" placeholder="Filter  f"
+            aria-label="Filter the ledger" autocomplete="off" spellcheck="false"></h2>
         <div class="list" id="ledger" role="listbox" tabindex="0" aria-label="Ledger entries"></div>
       </div>
       <div class="panel">
@@ -306,11 +339,38 @@ a.btn { color: inherit; text-decoration: none; }
         </div>
       </div>
     </section>
+
+    <section id="view-chat" class="split" hidden>
+      <div class="panel">
+        <div class="bar">
+          <label for="role-pick" class="ui-muted">For <span class="ui-kbd">w</span></label>
+          <select class="pick" id="role-pick" aria-label="Whose next steps"></select>
+        </div>
+        <h2><span id="steps-head">Next steps</span><input class="filter" id="steps-filter" placeholder="Filter  f"
+            aria-label="Filter the next steps" autocomplete="off" spellcheck="false"></h2>
+        <div class="list" id="steps" role="listbox" tabindex="0" aria-label="Next steps"></div>
+        <div class="pad ui-muted" id="steps-hint">Enter opens the note · <span class="ui-kbd">q</span> asks about the
+          marked step · <span class="ui-kbd">x</span> ticks it off</div>
+      </div>
+      <div class="panel">
+        <div class="bar">
+          <strong class="grow" id="chat-title">Ask the wiki</strong>
+          <button class="btn" id="btn-chat-new" type="button" disabled>New conversation <span class="ui-kbd">Alt+0</span></button>
+        </div>
+        <div class="body log" id="chat-log" role="log" aria-label="Conversation"></div>
+        <div class="chips" id="chat-chips"></div>
+        <form class="ask-row" id="chat-form">
+          <textarea id="chat-text" aria-label="Your question" placeholder="Ask about the notes: Enter sends, Shift+Enter starts a new line"></textarea>
+          <button class="btn primary" type="submit" id="btn-ask">Ask <span class="ui-kbd">Enter</span></button>
+        </form>
+      </div>
+    </section>
   </main>
 
   <footer class="status" data-ui-region="status bar" tabindex="-1">
     <span id="st-counts">…</span>
     <span id="st-sync"></span>
+    <a id="st-late" href="#/chat" hidden></a>
     <span id="st-job" role="status"></span>
     <span class="err" id="st-error" role="alert"></span>
   </footer>
@@ -364,7 +424,8 @@ function store(key, value) {
 }
 
 /* ── state ─────────────────────────────────────────────────────────── */
-var VIEWS = ["inbox", "topics", "actions", "wiki", "ledger"];
+var VIEWS = ["inbox", "topics", "actions", "wiki", "ledger", "chat"];
+var FILTERS = { topics: "topics", wiki: "pages", ledger: "ledger", chat: "steps" };   // view → its list
 var NEW = [{ path: "new:visit", name: "New since my last visit" }, { path: "new:1", name: "New in the last day" },
            { path: "new:7", name: "New in the last 7 days" }];
 var lastVisit = Number(store("wiki-visit")) || 0;          // when this page was opened the time before
@@ -476,10 +537,25 @@ function setPage(where, text) { state.pages[where] = text || ""; drawPage(where)
 function toggleRaw() { state.raw = !state.raw; ["topic", "action", "wiki"].forEach(drawPage); }
 
 /* ── lists: arrow keys, Home, End, Enter ───────────────────────────── */
+function rowText(row) {
+  if (row._text === undefined) {
+    row._text = Object.keys(row).map(function (k) { return typeof row[k] === "string" ? row[k] : ""; }).join(" ").toLowerCase();
+  }
+  return row._text;
+}
 function fillList(box, rows, render, onPick, selectedKey, emptyText) {
   clear(box);
+  box._args = [box, rows, render, onPick, selectedKey, emptyText];
+  var words = (box._filter || "").toLowerCase().split(/\s+/).filter(Boolean), all = rows.length;
+  if (words.length) rows = rows.filter(function (row) {
+    return words.every(function (w) { return rowText(row).indexOf(w) >= 0; });
+  });
   box._rows = rows; box._pick = onPick;
-  if (!rows.length) { box.appendChild(el("div", { "class": "empty", text: emptyText })); return; }
+  if (!rows.length) {
+    box.appendChild(el("div", { "class": "empty", text: all ? "Nothing matches the filter. Esc clears it." : emptyText }));
+    if (box._onActive) box._onActive(null);
+    return;
+  }
   rows.forEach(function (row, i) {
     var option = render(row);
     option.setAttribute("role", "option");
@@ -514,7 +590,17 @@ function listKey(event) {
   else return;
   event.preventDefault();
 }
-["recent", "topics", "topic-docs", "actions", "pages", "ledger"].forEach(function (id) { $(id).addEventListener("keydown", listKey); });
+["recent", "topics", "topic-docs", "actions", "pages", "ledger", "steps"].forEach(function (id) { $(id).addEventListener("keydown", listKey); });
+["topics", "pages", "ledger", "steps"].forEach(function (id) {
+  var input = $(id + "-filter"), box = $(id);
+  function apply() { box._filter = input.value; if (box._args) fillList.apply(null, box._args); }
+  input.addEventListener("input", apply);
+  input.addEventListener("keydown", function (event) {
+    if (event.key === "Escape") { input.value = ""; apply(); box.focus(); event.preventDefault(); event.stopPropagation(); }
+    else if (event.key === "ArrowDown" || event.key === "Enter") { box.focus(); event.preventDefault(); }
+  });
+});
+function focusFilter() { var id = FILTERS[state.view]; if (id) { $(id + "-filter").focus(); $(id + "-filter").select(); } }
 
 /* ── the address bar holds the view and the selection ──────────────── */
 function go(view, selected) {
@@ -538,6 +624,12 @@ function route() {
   if (view === "actions") loadActions();
   if (view === "wiki") loadPages();
   if (view === "ledger") loadLedger();
+  if (view === "chat") loadChat();
+  if (state.focusNext) { var next = $(state.focusNext); state.focusNext = ""; if (next) next.focus(); }
+}
+function goFocus(view, selected, id) {                       // the view may still be hidden when go() returns
+  state.focusNext = id;
+  go(view, selected);
 }
 window.addEventListener("hashchange", route);
 
@@ -797,6 +889,195 @@ $("btn-done").addEventListener("click", toggleDone);
 $("btn-all").addEventListener("click", toggleShowDone);
 $("btn-topic-ledger").addEventListener("click", function () { go("ledger", state.selected); });
 
+/* ── ask: the next steps of a role, and questions to the wiki ──────── */
+var chat = { messages: [], waiting: false, since: 0, timer: 0, who: null, lastDone: null };
+try { chat.messages = JSON.parse(store("wiki-chat") || "[]"); } catch (e) { chat.messages = []; }
+if (!Array.isArray(chat.messages)) chat.messages = [];
+function saveChat() { store("wiki-chat", JSON.stringify(chat.messages.slice(-40))); }
+function chatRole() { return state.view === "chat" ? state.selected : (store("wiki-role") || ""); }
+function loadChat() {
+  var role = state.selected;
+  drawChat();
+  api("/api/roles").then(function (rows) {
+    var pick = $("role-pick"), known = false;
+    clear(pick);
+    rows.forEach(function (r) {
+      var label = r.label + (r.kind === "role" ? " (role)" : "") + " · " + r.open + " open"
+                + (r.overdue ? ", " + r.overdue + " overdue" : "");
+      var option = el("option", { value: r.name, text: label });
+      if (r.name.toLowerCase() === role.toLowerCase()) { option.selected = true; known = true; }
+      pick.appendChild(option);
+    });
+    if (!known) {
+      var extra = el("option", { value: role, text: role + " · nothing open" });
+      extra.selected = true; pick.appendChild(extra);
+    }
+  }).catch(function (error) { fail(error.message); });
+  return loadSteps();
+}
+function loadSteps(keep) {
+  return api("/api/next?role=" + encodeURIComponent(state.selected)).then(function (data) {
+    chat.who = data;
+    data.steps.forEach(function (row) { row.key = row.id; });
+    $("steps-head").textContent = "Next steps: " + data.open + " open" + (data.overdue ? ", " + data.overdue + " overdue" : "");
+    $("chat-title").textContent = data.kind === "everyone" ? "Ask the wiki" : "Ask the wiki as " + data.label;
+    $("steps")._enterOnly = true;
+    fillList($("steps"), data.steps, function (row) {
+      var who = data.kind === "owner" ? "" : row.owner;       // an owner's own list need not name them on every row
+      return el("div", { title: row.text + " (" + row.topic + ")" },
+                el("span", { "class": "tag " + (row.overdue ? "bad" : "wait"),
+                             text: row.overdue ? "overdue" : row.kind.toLowerCase() }),
+                el("span", { "class": "what", text: row.text }),
+                el("span", { "class": "tag who", text: who || (row.due ? "" : row.topic), title: who || row.topic }),
+                row.due ? el("span", { "class": "tag", text: row.due }) : null);
+    }, function (row) { if (row.link) go("wiki", row.link); else fail("This note is kept outside the vault: " + row.doc); },
+       keep || "", data.kind === "everyone" ? "Nothing is open. Entries are taken from notes when they are filed."
+                                             : "Nothing is open for " + data.label + ".");
+    drawChips();
+    fail("");
+  }).catch(function (error) { fail(error.message); });
+}
+$("role-pick").addEventListener("change", function () {
+  store("wiki-role", $("role-pick").value);
+  go("chat", $("role-pick").value);
+});
+function markedStep() {
+  var box = $("steps"), rows = box._rows || [];
+  return state.view === "chat" ? rows[box._active || 0] || null : null;
+}
+function stepDone() {
+  var row = markedStep();
+  if (!row) return;
+  api("/api/done", { id: row.id, done: true }).then(function () {
+    chat.lastDone = row;
+    busy("Ticked off: " + row.text + ". " + showKeys("Mod+Z") + " puts it back.");
+    loadSteps(); loadStatus();
+  }).catch(function (error) { fail(error.message); });
+}
+function stepBack() {
+  var row = chat.lastDone;
+  if (!row) return;
+  api("/api/done", { id: row.id, done: false }).then(function () {
+    chat.lastDone = null; busy("Open again: " + row.text);
+    loadSteps(row.id); loadStatus();
+  }).catch(function (error) { fail(error.message); });
+}
+function askStep() {
+  var row = markedStep();
+  if (row) sendQuestion("What do the notes say about this, and what is the first thing to do: " + row.text);
+}
+function chipQuestions() {
+  var who = chat.who || { kind: "everyone", overdue: 0 }, mine = who.kind === "owner";
+  var out = [mine ? "What are my next steps?" : "What are the next steps?"];
+  if (who.overdue) out.push(mine ? "What am I late on, and what does it hold up?" : "What is overdue, and who owns it?");
+  out.push("What was decided recently?", "Which questions and risks are still open?");
+  return out;
+}
+function drawChips() {
+  var box = $("chat-chips");
+  clear(box);
+  chipQuestions().forEach(function (question) {
+    var chip = el("button", { "class": "btn chip", type: "button", text: question });
+    chip.addEventListener("click", function () { sendQuestion(question); });
+    box.appendChild(chip);
+  });
+}
+function linkCites(box, sources) {                           // a [2] in the answer opens the note it stands for
+  var byNumber = {}, walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT), nodes = [], node;
+  sources.forEach(function (s) { byNumber[s.n] = s; });
+  while ((node = walker.nextNode())) nodes.push(node);
+  nodes.forEach(function (node) {
+    var text = node.nodeValue, re = /\[(\d+)\]/g, last = 0, m, parts = document.createDocumentFragment(), found = false;
+    if (node.parentNode.tagName === "A") return;
+    while ((m = re.exec(text))) {
+      var source = byNumber[m[1]];
+      if (!source || !source.link) continue;
+      parts.appendChild(document.createTextNode(text.slice(last, m.index)));
+      parts.appendChild(el("a", { href: "#/wiki/" + encodeURIComponent(source.link), title: source.label, text: m[0] }));
+      last = re.lastIndex; found = true;
+    }
+    if (!found) return;
+    parts.appendChild(document.createTextNode(text.slice(last)));
+    node.parentNode.replaceChild(parts, node);
+  });
+}
+function answerNode(message) {
+  var box = el("div", { "class": "msg bot" }), body = el("div", { "class": "md" }), sources = message.sources || [];
+  if (message.error) {
+    body.appendChild(el("p", { "class": "bad", text: "The model did not answer: " + message.error }));
+    if (sources.length) body.appendChild(el("p", { text: "This is what the wiki holds for the question:" }));
+  } else { renderMarkdown(body, message.text || ""); linkCites(body, sources); }
+  box.appendChild(body);
+  var shown = message.error ? sources : sources.filter(function (s) { return (message.cited || []).indexOf(s.n) >= 0; });
+  if (shown.length) {
+    var list = el("div", { "class": "cites" });
+    shown.forEach(function (s) {
+      var line = el("div", {}, document.createTextNode("[" + s.n + "] "));
+      line.appendChild(s.link ? el("a", { href: "#/wiki/" + encodeURIComponent(s.link), text: s.label })
+                              : document.createTextNode(s.label));
+      list.appendChild(line);
+    });
+    box.appendChild(list);
+  }
+  return box;
+}
+function drawWaiting() {
+  var node = $("chat-wait");
+  if (node) node.textContent = "Reading the notes… " + Math.round((Date.now() - chat.since) / 1000)
+                             + " s. A model call can take a minute or more.";
+}
+function drawChat() {
+  var log = $("chat-log");
+  clear(log);
+  if (!chat.messages.length && !chat.waiting) {
+    log.appendChild(el("div", { "class": "empty", text: "Ask anything about the notes, or pick a question below. "
+      + "An answer cites the notes it comes from; the next steps on the left need no model." }));
+  }
+  chat.messages.forEach(function (message) {
+    if (message.role !== "user") { log.appendChild(answerNode(message)); return; }
+    var mine = el("div", { "class": "msg user" });
+    if (message.as) mine.appendChild(el("span", { "class": "as", text: "as " + message.as }));
+    mine.appendChild(document.createTextNode(message.text));
+    log.appendChild(mine);
+  });
+  if (chat.waiting) { log.appendChild(el("div", { "class": "msg bot ui-muted", id: "chat-wait" })); drawWaiting(); }
+  log.scrollTop = log.scrollHeight;
+  $("btn-ask").disabled = chat.waiting;
+  $("btn-chat-new").disabled = chat.waiting || !chat.messages.length;
+}
+function sendQuestion(text) {
+  text = (text === undefined ? $("chat-text").value : text).trim();
+  if (!text) { $("chat-text").focus(); return; }
+  if (chat.waiting) { fail("Wait: the last question is still being answered."); return; }
+  var history = chat.messages.filter(function (m) { return m.text; }).slice(-6).map(function (m) {
+    return { role: m.role, text: m.text };
+  });
+  var who = chat.who && chat.who.kind !== "everyone" ? chat.who.label : "";
+  chat.messages.push({ role: "user", text: text, as: who });
+  $("chat-text").value = "";
+  chat.waiting = true; chat.since = Date.now(); fail("");
+  saveChat(); drawChat();
+  chat.timer = setInterval(drawWaiting, 1000);
+  api("/api/chat", { question: text, role: chatRole(), history: history }).then(function (data) {
+    chat.messages.push({ role: "assistant", text: data.answer, error: data.error, cited: data.cited,
+                         sources: data.sources.map(function (s) { return { n: s.n, label: s.label, link: s.link }; }) });
+  }).catch(function (error) {
+    chat.messages.push({ role: "assistant", text: "", error: error.message, cited: [], sources: [] });
+  }).then(function () {
+    chat.waiting = false; clearInterval(chat.timer);
+    saveChat(); drawChat();
+  });
+}
+function newChat() {
+  if (chat.waiting) return;
+  chat.messages = []; saveChat(); drawChat(); $("chat-text").focus();
+}
+$("chat-form").addEventListener("submit", function (event) { event.preventDefault(); sendQuestion(); });
+$("chat-text").addEventListener("keydown", function (event) {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); sendQuestion(); }
+});
+$("btn-chat-new").addEventListener("click", newChat);
+
 /* ── wiki reader ───────────────────────────────────────────────────── */
 function loadPages() {
   return api("/api/pages").then(function (rows) {
@@ -883,6 +1164,12 @@ function loadStatus() {
     $("vault").textContent = s.vault;
     $("st-counts").textContent = s.topics + " topics · " + s.items + " items · " + s.pending + " waiting";
     $("st-sync").textContent = s.last_sync ? "last sync " + s.last_sync.replace("T", " ") : "not synced yet";
+    return api("/api/roles");
+  }).then(function (rows) {
+    var all = rows[0] || { open: 0, overdue: 0 }, late = $("st-late");
+    late.hidden = !all.open;
+    late.className = all.overdue ? "late" : "";
+    late.textContent = all.overdue ? all.overdue + " overdue of " + all.open + " open steps" : all.open + " open steps";
   }).catch(function (error) { fail(error.message); });
 }
 function refresh() { loadStatus(); route(); }
@@ -909,6 +1196,23 @@ var COMMANDS = [
     run: function () { go("wiki", "new:visit"); } },
   { id: "go-ledger", title: "Go to Ledger: action items, decisions, open questions, risks", keys: "Alt+5",
     run: function () { go("ledger"); } },
+  { id: "go-chat", title: "Go to Ask: next steps for a role, and questions to the wiki", keys: "Alt+7",
+    run: function () { go("chat", chatRole()); } },
+  { id: "ask-focus", title: "Ask: put the cursor in the question box", keys: "/",
+    run: function () { goFocus("chat", chatRole(), "chat-text"); } },
+  { id: "ask-send", title: "Ask: send the question", keys: "Mod+Enter", when: "chat", run: function () { sendQuestion(); } },
+  { id: "ask-step", title: "Ask: ask about the marked step", keys: "q", when: "chat",
+    ready: function () { return !!markedStep() && !chat.waiting; }, run: askStep },
+  { id: "step-done", title: "Ask: tick the marked step off", keys: "x", when: "chat",
+    ready: function () { return !!markedStep(); }, run: stepDone },
+  { id: "step-back", title: "Ask: put the last ticked step back", keys: "Mod+Z", when: "chat",
+    ready: function () { return !!chat.lastDone; }, run: stepBack },
+  { id: "pick-role", title: "Ask: choose whose next steps to show", keys: "w",
+    run: function () { goFocus("chat", chatRole(), "role-pick"); } },
+  { id: "new-chat", title: "Ask: start a new conversation", keys: "Alt+0", when: "chat",
+    ready: function () { return !chat.waiting && chat.messages.length > 0; }, run: newChat },
+  { id: "filter-list", title: "Filter the list of this view", keys: "f",
+    ready: function () { return !!FILTERS[state.view]; }, run: focusFilter },
   { id: "run-theme", title: "Topics: turn a theme on the shown topic (meeting prep, brief, handover)", keys: "p",
     when: "topics", ready: function () { return !!state.selected; }, run: runTheme },
   { id: "topic-ledger", title: "Topics: show the ledger of the shown topic", keys: "l", when: "topics",
@@ -924,7 +1228,7 @@ var COMMANDS = [
     ready: function () { return !!state.selected; }, run: renameTopic },
   { id: "toggle-raw", title: "Switch between the formatted page and its Markdown text", keys: "v", run: toggleRaw },
   { id: "new-paste", title: "Paste: put the cursor in the text box", keys: "n",
-    run: function () { go("inbox"); $("paste-text").focus(); } },
+    run: function () { goFocus("inbox", "", "paste-text"); } },
   { id: "add-files", title: "Inbox: add text files (.txt, .md, .vtt)", keys: "u",
     run: function () { go("inbox"); $("file-pick").click(); } },
   { id: "send-paste", title: "Paste: send the text", keys: "Mod+Enter", when: "inbox", run: sendPaste },
@@ -961,7 +1265,8 @@ function keysOf(event) {
   return parts.join("+");
 }
 function typing(target) {
-  return target && (target.tagName === "TEXTAREA" || (target.tagName === "INPUT") || target.isContentEditable);
+  return target && (target.tagName === "TEXTAREA" || target.tagName === "INPUT" || target.tagName === "SELECT"
+                    || target.isContentEditable);
 }
 document.addEventListener("keydown", function (event) {
   if (event.key === "Escape") { if (closeOverlays()) event.preventDefault(); return; }

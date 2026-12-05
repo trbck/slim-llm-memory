@@ -1,5 +1,5 @@
 """``slim-memory wiki serve``: a local page for pasting material, reading the wiki, correcting the
-filing by hand and running actions.
+filing by hand, running actions and asking the wiki what to do next.
 
 Standard library only. The server listens on 127.0.0.1, answers only requests addressed to that
 name, and takes changes only as JSON from its own page, so another site open in the browser cannot
@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from . import WikiError, actions, ingest, notes, pages, readers, sync
+from . import WikiError, actions, chat, ingest, notes, pages, readers, sync
 from .config import Config
 from .state import State
 
@@ -212,6 +212,17 @@ class WikiServer(ThreadingHTTPServer):
         except WikiError as exc:
             raise _Refused(400, str(exc)) from None
 
+    def chat(self, body: dict[str, Any]) -> dict[str, Any]:
+        """A question to the wiki. It is answered on the thread of its own request, not by the worker: a
+        sync that runs for minutes must not keep a question waiting behind it."""
+        question, role = body.get("question"), body.get("role")
+        if not isinstance(question, str) or not question.strip():
+            raise _Refused(400, "the question is empty")
+        try:
+            return chat.answer(self.cfg, question, role if isinstance(role, str) else "", body.get("history"))
+        except WikiError as exc:
+            raise _Refused(400, str(exc)) from None
+
     def _rel(self, path: Path) -> str:
         """The path as a link inside the vault; empty for a file that lives elsewhere."""
         try:
@@ -320,6 +331,10 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._json(200, {"text": pages.changes_text(cfg, State.load(cfg.index_dir), minutes)})
             if url.path == "/api/ledger":
                 return self._json(200, pages.ledger_rows(cfg, State.load(cfg.index_dir)))
+            if url.path == "/api/roles":
+                return self._json(200, chat.roles(cfg, State.load(cfg.index_dir)))
+            if url.path == "/api/next":
+                return self._json(200, chat.next_steps(cfg, State.load(cfg.index_dir), query.get("role", "")))
             if url.path == "/api/pages":
                 return self._json(200, self.server.page_list())
             if url.path == "/api/page":
@@ -375,6 +390,8 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._json(200, self.server.move(body))
             if path == "/api/rename":
                 return self._json(200, self.server.rename(body))
+            if path == "/api/chat":
+                return self._json(200, self.server.chat(body))
             if path == "/api/done":
                 return self._json(200, self.server.done(body))
             raise _Refused(404, "no such route")

@@ -386,12 +386,18 @@ parallel = 4                  # model calls at a time for summaries and topic pa
   Numbers: [docs/BENCHMARKS.md](docs/BENCHMARKS.md#wiki).
 - **`claude` sends note text to Anthropic.** It runs as a plain text model: no tools, no MCP servers,
   none of your Claude Code hooks or settings. An `ollama:` model keeps a job on this machine.
-- **Front end.** Five views: Inbox `Alt+1` (paste, add or drop text files), Topics `Alt+2` (`m` moves an
+- **Front end.** Six views: Inbox `Alt+1` (paste, add or drop text files), Topics `Alt+2` (`m` moves an
   item, `e` renames or merges a topic), Actions `Alt+3` (configured ones, or your own goal, role and
-  days), Wiki `Alt+4` (every page formatted, links clickable, what is new) and Ledger `Alt+5`. `s`
-  syncs. A command palette on Ctrl/Cmd+K, `?` for all shortcuts, the view and selection in the address
+  days), Wiki `Alt+4` (every page formatted, links clickable, what is new), Ledger `Alt+5` and Ask
+  `Alt+7`. `s` syncs, `f` filters the list of a view. A command palette on Ctrl/Cmd+K, `?` for all shortcuts, the view and selection in the address
   bar, light and dark. It listens on 127.0.0.1 only, has no login, and refuses requests from other
   sites; put a proxy with a login in front before reaching it from another machine.
+- **Ask.** Pick whose next steps to see: everyone, an owner the ledger names, or a role an action or
+  theme in `wiki.toml` carries (its steps are the open entries of the topics it covers). The steps come
+  straight from the ledger, overdue first, with no model call; `x` ticks one off, `q` asks about it.
+  A typed question (`/` puts the cursor there) is answered by the `act` model from that role's open
+  entries and the passages a search finds, with each `[n]` linked to its note. When the model fails,
+  the page still lists what the wiki holds for the question. The conversation survives a reload.
 - **MCP.** `claude mcp add wiki -- slim-memory wiki mcp --vault ~/vault` gives a client
   `wiki_search`, `wiki_topics`, `wiki_topic`, `wiki_actions`, `wiki_themes`, `wiki_ledger`,
   `wiki_changes`, `wiki_paste`, `wiki_sync`, `wiki_run`, `wiki_theme`, `wiki_done`. `--read-only`
