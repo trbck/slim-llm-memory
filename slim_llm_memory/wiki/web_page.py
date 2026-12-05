@@ -1009,8 +1009,11 @@ function answerNode(message) {
   } else { renderMarkdown(body, message.text || ""); linkCites(body, sources); }
   box.appendChild(body);
   var shown = message.error ? sources : sources.filter(function (s) { return (message.cited || []).indexOf(s.n) >= 0; });
+  var uncited = !message.error && !shown.length && sources.length > 0;   // a small model may leave the [n] out
+  if (uncited) shown = sources;
   if (shown.length) {
     var list = el("div", { "class": "cites" });
+    if (uncited) list.appendChild(el("div", { text: "The answer names no sources. It was written from:" }));
     shown.forEach(function (s) {
       var line = el("div", {}, document.createTextNode("[" + s.n + "] "));
       line.appendChild(s.link ? el("a", { href: "#/wiki/" + encodeURIComponent(s.link), text: s.label })
