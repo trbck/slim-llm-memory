@@ -135,7 +135,7 @@ def sync(cfg: Config, *, limit: "int | None" = None, only: "list[str] | None" = 
     report = Report()
     with WikiLock(cfg.index_dir, "sync", wait=LOCK_WAIT):
         state = State.load(cfg.index_dir)
-        lib = organize.open_library(cfg)
+        lib = organize.open_library(cfg, state)            # "auto" looks at the waiting notes to pick a model
         asker = _Asker(cfg.parallel)
 
         def summarize(doc: str, text: str) -> None:        # the answer comes while filing goes on
@@ -218,6 +218,7 @@ def status(cfg: Config) -> dict[str, Any]:
     state = State.load(cfg.index_dir)
     scan = ingest.scan(cfg, state, text=False)
     return {"vault": str(cfg.vault), "topics": len(pages.list_topics(cfg, state)), "items": len(state.items),
+            "embedder": organize.embedder_spec(cfg) if state.items or cfg.embedder != "auto" else "auto",
             "pending": len(scan.new) + len(scan.changed), "last_sync": state.last_sync}
 
 

@@ -21,12 +21,45 @@ Python 3.10 or newer. Optional extras:
 
 | Extra | Adds |
 |---|---|
+| `slim-llm-memory[onnx]` | embeddings inside the process, no Ollama (onnxruntime, tokenizers) |
 | `slim-llm-memory[rerank]` | cross-encoder reranking (sentence-transformers) |
 | `slim-llm-memory[graph]` | links between documents (NetworkX) |
 | `slim-llm-memory[mcp]` | the `slim-memory-mcp` server for MCP clients |
 | `slim-llm-memory[obsidian]` | experimental Obsidian vault ingest; Python API only, no command yet |
 
 The `[gemini]` and `[anthropic]` extras are placeholders. No code uses them yet.
+
+### Embeddings without Ollama
+
+```bash
+pip install "slim-llm-memory[onnx]"
+```
+
+| `embedder=` | Model | Runs | Use it for |
+|---|---|---|---|
+| `"ollama:nomic-embed-text"` (default) | nomic-embed-text | in Ollama | English; long texts |
+| `"onnx:minilm"` | all-MiniLM-L6-v2, 90 MB | in the process | English |
+| `"onnx:multilingual"` | multilingual-e5-small, 118 MB | in the process | any other language, or mixed |
+| `"auto"` | picks one of the above | | when you do not want to choose |
+
+`"auto"` works by what it is asked to do. Opening an existing index, it takes the embedder that
+index was built with, so it never mixes two models. Creating a new one, it takes ONNX when the extra
+is installed and Ollama when not. The wiki goes one step further: it reads the notes that wait and
+takes the English model when they read as English, the multilingual one otherwise.
+
+The model file is fetched from huggingface.co on first use and kept in
+`~/.cache/slim-llm-memory/onnx` (`SLIM_MEMORY_ONNX_DIR` moves it). Behind a firewall, copy
+`model.onnx` and `tokenizer.json` into a folder and pass `embedder="onnx:/path/to/folder"`.
+
+An index belongs to the model that built it. To change the model, delete the index folder and add the
+documents again. Score thresholds (`refuse_below`, `min_score`) belong to the model too:
+multilingual-e5-small scores nearly everything between 0.75 and 0.9, so a threshold set for another
+model filters nothing there. An ONNX model reads the first 256 tokens of a text, which covers the
+default chunk of 120 words.
+
+Measured on an 8-core CPU without a GPU ([details](docs/BENCHMARKS.md#embedders)): a question is
+embedded in 7 to 30 ms with ONNX and about 770 ms with Ollama. On German questions the multilingual
+model ranked the right document first for 9 of 12, nomic-embed-text for 4 of 12.
 
 ## Quickstart
 

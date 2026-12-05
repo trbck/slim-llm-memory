@@ -98,7 +98,7 @@ class Library:
         self.path = (Path(path).expanduser() if path else DEFAULT_HOME.expanduser()).resolve()
         self.path.mkdir(parents=True, exist_ok=True)
         (self.path / ARCHIVE_DIR).mkdir(exist_ok=True)
-        self.embedder = _make_embedder(embedder, ollama_url)
+        self.embedder = _make_embedder(embedder, ollama_url, self.path)
         self.ollama_url = ollama_url
         self.chunk_words = int(chunk_words)
         self.overlap = int(overlap)

@@ -11,6 +11,7 @@ Full prose docs: README.md. This file is the compact, complete reference.
     pip install "slim-llm-memory[graph]"   # + links / [[wikilinks]] / related() (networkx)
     pip install "slim-llm-memory[rerank]"  # + cross-encoder reranking (sentence-transformers)
     ollama pull nomic-embed-text           # embeddings (required unless embedder="noop")
+    pip install "slim-llm-memory[onnx]"    # embeddings in-process: embedder="onnx:minilm" (English) | "onnx:multilingual" | "auto"
     ollama pull llama3.2:3b                # only for answer() / summary()
 
 Gotchas, in order of how often they bite:
@@ -129,7 +130,7 @@ MCP server (stdio):
     llms.complete(spec, prompt, system=None, timeout=600, backends=None) -> str      # LLMError on failure
     llms.register(name, fn)                          # fn(prompt, system, timeout) -> str; for tests and custom models
 
-wiki.toml: [vault] folder · [models] file, summarize, act · [index] embedder, min_score ·
+wiki.toml: [vault] folder · [models] file, summarize, act · [index] embedder (auto | onnx:minilm | onnx:multilingual | ollama:<model>), min_score ·
 [backends.<name>] cmd=[...] or url, model, key_env · [topics] "<name>" = "<description>" · [[sources]] path, include, label ·
 [split] over, part · [sync] parallel (model calls at a time for summaries and pages; default 1) ·
 [actions.<name>] goal (may hold {param}), role, scope, k, model.

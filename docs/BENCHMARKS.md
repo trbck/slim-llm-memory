@@ -50,8 +50,33 @@ docs as the topic.
 | Search, 10k × 768 | 2.4 ms p50 / 7.3 ms p95 | |
 | Search, 50k × 768 | 12 ms p50 / 22 ms p95 | |
 
-At this size the search is never the slow part; the embedding call is. With a GPU or a
-hosted embedder, question-to-context time drops to tens of milliseconds.
+At this size the search is never the slow part; the embedding call is. With a GPU, a hosted
+embedder or an in-process ONNX model, question-to-context time drops to tens of milliseconds.
+
+## Embedders
+
+Which document comes first for a question, by embedder. i7-9700, 8 cores, no GPU. "Vectors" ranks by
+cosine alone; "with keywords" is `Topic.ask` as shipped (vectors and BM25 fused). English: the 14
+documents and 10 questions of `examples/04_rerank_bench.py`. German: 12 short documents on four work
+subjects and 12 questions worded differently from the documents, written for this comparison.
+
+| Embedder | English, right one first | German, vectors | German, with keywords | One question |
+|---|---|---|---|---|
+| `ollama:nomic-embed-text` | 10 of 10 | 4 of 12 | 9 of 12 | about 770 ms |
+| `onnx:minilm` | 10 of 10 | 5 of 12 | 10 of 12 | 7 to 15 ms |
+| `onnx:multilingual` | 10 of 10 | 9 of 12 | 11 of 12 | 10 to 30 ms |
+
+The English set is too easy to tell the models apart. The German set is small: one question is 8
+points. Indexing 64 chunks of 120 words takes 2.4 s with `onnx:minilm`; loading a model takes 2 to 3 s
+once per process.
+
+In the wiki, the 13-note test vault (30 model calls with `claude`, 4 at a time) synced in 48 s with
+`embedder = "auto"` (it chose `onnx:minilm`) and in 72 s with Ollama, run one after the other. Filing
+(78 of 78 pairs) and the ledger were the same.
+
+Tried and not kept: paraphrase-multilingual-MiniLM-L12-v2 as the multilingual model (German 6 of 12
+by vectors, 10 of 12 with keywords), and marking documents with `passage: ` for multilingual-e5-small
+(vectors 9 → 10 of 12, with keywords 11 → 10 of 12).
 
 ```bash
 python examples/02_topic_context.py --fresh               # cold build, questions, scale table

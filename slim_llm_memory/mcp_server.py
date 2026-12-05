@@ -99,7 +99,7 @@ def build_server(path: "str | Path | None" = None, *, embedder: str = "ollama:no
 def main(argv: "list[str] | None" = None) -> None:
     p = argparse.ArgumentParser(prog="slim-memory-mcp", description="slim-llm-memory as an MCP server (stdio).")
     p.add_argument("--path", default=None, help="library folder (default ~/.slim-llm-memory/topics)")
-    p.add_argument("--embedder", default="ollama:nomic-embed-text", help="'ollama[:model]' or 'noop[:dim]'")
+    p.add_argument("--embedder", default="ollama:nomic-embed-text", help="'auto', 'ollama[:model]', 'onnx[:model]' or 'noop[:dim]'")
     p.add_argument("--ollama-url", default=DEFAULT_OLLAMA)
     p.add_argument("--model", default=DEFAULT_MODEL, help="chat model for `answer`")
     p.add_argument("--refuse-below", type=float, default=0.45, help="`answer` refuses under this cosine")

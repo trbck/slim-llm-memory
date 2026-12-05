@@ -185,15 +185,8 @@ class Result:
 
 # ─── topic ────────────────────────────────────────────────────────────────
 
-def _make_embedder(spec: "str | Embedder", ollama_url: str) -> Embedder:
-    if isinstance(spec, Embedder):
-        return spec
-    kind, _, arg = str(spec).partition(":")
-    if kind == "ollama":
-        return Embedder.ollama(arg or "nomic-embed-text", base_url=ollama_url)
-    if kind == "noop":
-        return Embedder.noop(int(arg or 384))
-    raise ValueError(f"unknown embedder {spec!r}: use 'ollama[:model]', 'noop[:dim]' or an Embedder")
+def _make_embedder(spec: "str | Embedder", ollama_url: str, path: "str | Path | None" = None) -> Embedder:
+    return Embedder.make(spec, ollama_url=ollama_url, path=path)
 
 
 def _slug(name: str) -> str:
@@ -263,7 +256,7 @@ class Topic:
         self.overlap = int(overlap)
         self._bm25: tuple[tuple, BM25, np.ndarray] | None = None
         self.ollama_url = ollama_url.rstrip("/")
-        self.memory = Memory(self.path, _make_embedder(embedder, self.ollama_url))
+        self.memory = Memory(self.path, _make_embedder(embedder, self.ollama_url, self.path))
         self.closed = False
         self._centroid: tuple[tuple, np.ndarray] | None = None
         self._graph: Graph | None = None
