@@ -6,6 +6,8 @@
   (everyone, an owner the ledger names, or a role from `wiki.toml`), and a chat that answers from that
   role's open entries and the notes, with each citation linked to its note. New routes: `/api/roles`,
   `/api/next`, `/api/chat`.
+- Ask view: the answer appears while the model writes it (`ollama:` models; other backends still
+  answer in one piece). New route `/api/chat/stream`, one JSON event per line: `sources`, `text`, `done`.
 - Wiki front end: `f` filters the topics, pages, ledger and next steps; the status bar counts open and
   overdue steps; `n` and `/` put the cursor in their box from any view.
 - Faster wiki sync: 400 notes with an instant model in 11.8 s instead of 32.9 s. The state file is

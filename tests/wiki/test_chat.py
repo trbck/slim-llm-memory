@@ -126,3 +126,57 @@ def test_page_has_the_chat_view(srv):
                    "/api/roles", "Alt+7"):
         assert marker in page
     assert "innerHTML" not in page
+
+
+def _pieces(*parts, fail=None):
+    def stream(prompt, system, timeout):
+        yield from parts
+        if fail:
+            raise fail
+    return stream
+
+
+def test_a_streamed_answer_comes_in_pieces_and_ends_checked(cfg, fake_llm):
+    llms.register("fake", fake_llm, stream=_pieces("Send the refund ", "spec [1]", "[99]. "))
+    events = list(chat.answer_stream(cfg, "What are my next steps?", "Priya"))
+    assert events[0]["type"] == "sources" and events[0]["role"]["label"] == "Priya"
+    assert events[0]["sources"][0]["n"] == 1
+    assert [e["text"] for e in events[1:-1]] == ["Send the refund ", "spec [1]", "[99]. "]
+    assert events[-1] == {"type": "done", "answer": "Send the refund spec [1].", "cited": [1], "error": ""}
+
+
+def test_a_backend_without_pieces_streams_its_whole_answer(cfg, fake_llm):
+    fake_llm.default = "Book it [1]."
+    events = list(chat.answer_stream(cfg, "What next?", "Jonas"))
+    assert [e["type"] for e in events] == ["sources", "text", "done"] and events[-1]["answer"] == "Book it [1]."
+
+
+def test_a_stream_that_breaks_ends_with_the_error_and_keeps_the_sources(cfg, fake_llm):
+    llms.register("fake", fake_llm, stream=_pieces("Half an ", fail=llms.LLMError("fake: the model stopped")))
+    events = list(chat.answer_stream(cfg, "What is overdue?"))
+    assert len(events[0]["sources"]) >= 4
+    assert events[-1] == {"type": "done", "answer": "", "cited": [], "error": "fake: the model stopped"}
+    llms.register("fake", fake_llm, stream=_pieces(" ", ""))
+    assert list(chat.answer_stream(cfg, "What is overdue?"))[-1]["error"] == "fake: empty answer"
+
+
+def test_a_streamed_question_is_refused_before_the_first_event(cfg, vault, fake_llm):
+    with pytest.raises(chat.WikiError):
+        chat.answer_stream(cfg, "   ")
+    (vault / "a.md").unlink(), (vault / "b.md").unlink()
+    sync.sync(cfg)
+    events = list(chat.answer_stream(cfg, "anything?"))
+    assert [e["type"] for e in events] == ["sources", "done"] and "Nothing in the wiki" in events[-1]["answer"]
+
+
+def test_stream_route_sends_one_json_line_per_event(srv, fake_llm):
+    llms.register("fake", fake_llm, stream=_pieces("Book ", "it [1]."))
+    with httpx.stream("POST", f"{srv}/api/chat/stream", json={"question": "What next?", "role": "Jonas"}) as r:
+        assert r.status_code == 200 and r.headers["content-type"] == "application/x-ndjson"
+        events = [json.loads(line) for line in r.iter_lines() if line]
+    assert [e["type"] for e in events] == ["sources", "text", "text", "done"]
+    assert events[-1]["answer"] == "Book it [1]." and events[-1]["cited"] == [1]
+    assert httpx.post(f"{srv}/api/chat/stream", json={"question": " "}).status_code == 400
+    assert httpx.post(f"{srv}/api/chat/stream", json={"question": "x" * 5000}).status_code == 400
+    assert httpx.get(f"{srv}/api/roles").status_code == 200       # the server still answers after a stream
+    assert "/api/chat/stream" in httpx.get(srv).text

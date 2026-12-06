@@ -15,7 +15,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
-from typing import Any, Callable
+from typing import Any, Callable, Iterable, Iterator
 
 from . import WikiError
 
@@ -26,19 +26,27 @@ CLAUDE_PLAIN = ["--tools", "", "--strict-mcp-config", "--no-session-persistence"
 WINDOWS = os.name == "nt"
 
 Backend = Callable[[str, "str | None", float], str]
+Pieces = Callable[[str, "str | None", float], Iterable[str]]
 _registered: dict[str, Backend] = {}
+_streams: dict[str, Pieces] = {}
 
 
 class LLMError(WikiError):
     """The backend could not produce an answer. The message starts with the backend's name."""
 
 
-def register(name: str, fn: Backend) -> None:
+def register(name: str, fn: Backend, stream: "Pieces | None" = None) -> None:
+    """``stream`` is the same backend giving its answer in pieces; without it :func:`stream` gives one piece."""
     _registered[name] = fn
+    if stream is None:
+        _streams.pop(name, None)
+    else:
+        _streams[name] = stream
 
 
 def unregister(name: str) -> None:
     _registered.pop(name, None)
+    _streams.pop(name, None)
 
 
 def known(spec: str, backends: "dict[str, Any] | None" = None) -> bool:
@@ -127,3 +135,31 @@ def complete(spec: str, prompt: str, *, system: "str | None" = None, timeout: fl
     if not text:
         raise LLMError(f"{spec}: empty answer")
     return text
+
+
+def stream(spec: str, prompt: str, *, system: "str | None" = None, timeout: float = 600.0,
+           backends: "dict[str, Any] | None" = None) -> Iterator[str]:
+    """The answer of :func:`complete` in pieces, as the model writes it. An ``ollama:`` model writes in
+    pieces; every other backend gives its whole answer as one piece."""
+    head, _, model = spec.partition(":")
+    if spec in _streams:
+        pieces: Iterable[str] = _streams[spec](prompt, system, timeout)
+    elif spec not in _registered and spec not in (backends or {}) and head == "ollama" and model:
+        from .. import llm
+        messages = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
+        pieces = llm.chat(model, messages, stream=True, timeout=timeout)
+    else:
+        yield complete(spec, prompt, system=system, timeout=timeout, backends=backends)
+        return
+    import httpx
+
+    wrote = False
+    try:
+        for piece in pieces:
+            if piece:
+                wrote = wrote or bool(piece.strip())
+                yield piece
+    except httpx.HTTPError as exc:
+        raise LLMError(f"{spec}: {exc}") from None
+    if not wrote:
+        raise LLMError(f"{spec}: empty answer")

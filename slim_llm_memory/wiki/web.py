@@ -223,6 +223,16 @@ class WikiServer(ThreadingHTTPServer):
         except WikiError as exc:
             raise _Refused(400, str(exc)) from None
 
+    def chat_stream(self, body: dict[str, Any]) -> Any:
+        """The same question, answered as events while the model writes (see ``chat.answer_stream``)."""
+        question, role = body.get("question"), body.get("role")
+        if not isinstance(question, str) or not question.strip():
+            raise _Refused(400, "the question is empty")
+        try:
+            return chat.answer_stream(self.cfg, question, role if isinstance(role, str) else "", body.get("history"))
+        except WikiError as exc:
+            raise _Refused(400, str(exc)) from None
+
     def _rel(self, path: Path) -> str:
         """The path as a link inside the vault; empty for a file that lives elsewhere."""
         try:
@@ -287,6 +297,26 @@ class _Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
         except ConnectionError:                            # the other side hung up; nothing to tell it
             self.close_connection = True
+
+    def _lines(self, events: Any) -> None:
+        """One JSON value per line, each sent as soon as it exists. The length is not known ahead, so the
+        end of the answer is the end of the connection."""
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", CSP)
+        self.send_header("Connection", "close")
+        try:
+            self.end_headers()
+            for event in events:
+                self.wfile.write(json.dumps(event).encode("utf-8") + b"\n")
+                self.wfile.flush()
+        except ConnectionError:                            # the reader left: stop asking the model
+            pass
+        finally:
+            events.close()
 
     def _json(self, status: int, data: Any) -> None:
         self._send(status, json.dumps(data).encode("utf-8"), "application/json")
@@ -390,6 +420,8 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._json(200, self.server.move(body))
             if path == "/api/rename":
                 return self._json(200, self.server.rename(body))
+            if path == "/api/chat/stream":
+                return self._lines(self.server.chat_stream(body))
             if path == "/api/chat":
                 return self._json(200, self.server.chat(body))
             if path == "/api/done":

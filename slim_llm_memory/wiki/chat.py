@@ -9,7 +9,7 @@ The steps need no model, so they are there at once; only a typed question asks o
 from __future__ import annotations
 
 import fnmatch
-from typing import Any
+from typing import Any, Iterator
 
 from ..llm import validate_citations
 from . import WikiError, actions, llms, notes, organize, pages
@@ -138,10 +138,9 @@ def _talk(history: Any) -> str:
     return "Conversation so far:\n" + "\n".join(turns) + "\n\n" if turns else ""
 
 
-def answer(cfg: Config, question: str, role: str = EVERYONE, history: Any = None) -> dict[str, Any]:
-    """Answer ``question`` for ``role`` from the role's open ledger entries and the passages a search
-    finds. The sources come back with the answer, and they come back even when the model fails, so the
-    page can still show what the wiki holds."""
+def _prepare(cfg: Config, question: str, role: str, history: Any) -> "tuple[dict[str, Any], str, str | None]":
+    """The answer still empty with its numbered sources, the prompt for the model (empty when the wiki
+    holds nothing to answer from) and the system line of the role."""
     question = " ".join((question or "").split())
     if not question:
         raise WikiError("the question is empty")
@@ -176,13 +175,47 @@ def answer(cfg: Config, question: str, role: str = EVERYONE, history: Any = None
                            "sources": [{"n": n, **s} for n, s in enumerate(sources, 1)]}
     if not sources:
         out["answer"] = "Nothing in the wiki covers this yet. Paste notes in the Inbox and sync first."
-        return out
+        return out, "", None
     listing = "\n\n".join(f"[{n}] {s['label']}\n{s['text']}" for n, s in enumerate(sources, 1))
-    prompt = CHAT_PROMPT.format(talk=_talk(history), question=question, sources=listing)
+    return out, CHAT_PROMPT.format(talk=_talk(history), question=question, sources=listing), _system(who)
+
+
+def answer(cfg: Config, question: str, role: str = EVERYONE, history: Any = None) -> dict[str, Any]:
+    """Answer ``question`` for ``role`` from the role's open ledger entries and the passages a search
+    finds. The sources come back with the answer, and they come back even when the model fails, so the
+    page can still show what the wiki holds."""
+    out, prompt, system = _prepare(cfg, question, role, history)
+    if not prompt:
+        return out
     try:                                                   # the model call runs outside the lock: it can take minutes
-        text = llms.complete(cfg.models["act"], prompt, system=_system(who), timeout=TIMEOUT, backends=cfg.backends)
+        text = llms.complete(cfg.models["act"], prompt, system=system, timeout=TIMEOUT, backends=cfg.backends)
     except WikiError as exc:
         out["error"] = str(exc)
         return out
-    out["answer"], out["cited"] = validate_citations(text, len(sources))
+    out["answer"], out["cited"] = validate_citations(text, len(out["sources"]))
     return out
+
+
+def answer_stream(cfg: Config, question: str, role: str = EVERYONE, history: Any = None) -> Iterator[dict[str, Any]]:
+    """:func:`answer` as events, so a page can show the answer while the model writes it: first
+    ``sources`` (the role and the numbered sources), then one ``text`` per piece, last ``done`` with the
+    whole answer, its citations checked, or with the error. A refused question raises here, before the
+    first event."""
+    out, prompt, system = _prepare(cfg, question, role, history)
+
+    def events() -> Iterator[dict[str, Any]]:
+        yield {"type": "sources", "role": out["role"], "sources": out["sources"]}
+        text = ""
+        if prompt:
+            try:
+                for piece in llms.stream(cfg.models["act"], prompt, system=system, timeout=TIMEOUT,
+                                         backends=cfg.backends):
+                    text += piece
+                    yield {"type": "text", "text": piece}
+            except WikiError as exc:
+                yield {"type": "done", "answer": "", "cited": [], "error": str(exc)}
+                return
+            out["answer"], out["cited"] = validate_citations(text.strip(), len(out["sources"]))
+        yield {"type": "done", "answer": out["answer"], "cited": out["cited"], "error": ""}
+
+    return events()

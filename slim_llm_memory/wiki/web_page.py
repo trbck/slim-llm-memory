@@ -890,7 +890,7 @@ $("btn-all").addEventListener("click", toggleShowDone);
 $("btn-topic-ledger").addEventListener("click", function () { go("ledger", state.selected); });
 
 /* ── ask: the next steps of a role, and questions to the wiki ──────── */
-var chat = { messages: [], waiting: false, since: 0, timer: 0, who: null, lastDone: null };
+var chat = { messages: [], waiting: false, since: 0, timer: 0, who: null, lastDone: null, draft: null };
 try { chat.messages = JSON.parse(store("wiki-chat") || "[]"); } catch (e) { chat.messages = []; }
 if (!Array.isArray(chat.messages)) chat.messages = [];
 function saveChat() { store("wiki-chat", JSON.stringify(chat.messages.slice(-40))); }
@@ -1025,9 +1025,35 @@ function answerNode(message) {
   return box;
 }
 function drawWaiting() {
-  var node = $("chat-wait");
-  if (node) node.textContent = "Reading the notes… " + Math.round((Date.now() - chat.since) / 1000)
-                             + " s. A model call can take a minute or more.";
+  var node = $("chat-wait"), seconds = Math.round((Date.now() - chat.since) / 1000);
+  if (!node) return;
+  node.textContent = chat.draft && chat.draft.text ? "Writing… " + seconds + " s."
+    : "Reading the notes… " + seconds + " s. A model call can take a minute or more.";
+}
+function drawDraft() {                                       // the answer so far, while the model writes it
+  var body = $("chat-draft"), log = $("chat-log");
+  if (!body || !chat.draft) return;
+  var atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+  clear(body); renderMarkdown(body, chat.draft.text);
+  body.parentNode.hidden = !chat.draft.text;
+  drawWaiting();
+  if (atEnd) log.scrollTop = log.scrollHeight;               // follow the text unless the reader scrolled up
+}
+function readLines(response, each) {                         // one JSON value per line, handed on as it arrives
+  var reader = response.body.getReader(), decoder = new TextDecoder(), rest = "";
+  function take(text) {
+    var lines = (rest + text).split("\n");
+    rest = lines.pop();
+    lines.forEach(function (line) { if (line.trim()) each(JSON.parse(line)); });
+  }
+  function step() {
+    return reader.read().then(function (part) {
+      if (part.done) { take(decoder.decode() + "\n"); return undefined; }
+      take(decoder.decode(part.value, { stream: true }));
+      return step();
+    });
+  }
+  return step();
 }
 function drawChat() {
   var log = $("chat-log");
@@ -1043,7 +1069,12 @@ function drawChat() {
     mine.appendChild(document.createTextNode(message.text));
     log.appendChild(mine);
   });
-  if (chat.waiting) { log.appendChild(el("div", { "class": "msg bot ui-muted", id: "chat-wait" })); drawWaiting(); }
+  if (chat.waiting) {
+    log.appendChild(el("div", { "class": "msg bot", hidden: "" }, el("div", { "class": "md", id: "chat-draft" })));
+    log.appendChild(el("div", { "class": "msg bot ui-muted", id: "chat-wait" }));
+    drawDraft(); drawWaiting();
+  }
+  if (chat.waiting) log.setAttribute("aria-busy", "true"); else log.removeAttribute("aria-busy");
   log.scrollTop = log.scrollHeight;
   $("btn-ask").disabled = chat.waiting;
   $("btn-chat-new").disabled = chat.waiting || !chat.messages.length;
@@ -1061,13 +1092,23 @@ function sendQuestion(text) {
   chat.waiting = true; chat.since = Date.now(); fail("");
   saveChat(); drawChat();
   chat.timer = setInterval(drawWaiting, 1000);
-  api("/api/chat", { question: text, role: chatRole(), history: history }).then(function (data) {
-    chat.messages.push({ role: "assistant", text: data.answer, error: data.error, cited: data.cited,
-                         sources: data.sources.map(function (s) { return { n: s.n, label: s.label, link: s.link }; }) });
-  }).catch(function (error) {
-    chat.messages.push({ role: "assistant", text: "", error: error.message, cited: [], sources: [] });
+  var draft = chat.draft = { role: "assistant", text: "", error: "", cited: [], sources: [] }, ended = false;
+  fetch("/api/chat/stream", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ question: text, role: chatRole(), history: history }) }).then(function (response) {
+    if (!response.ok) {
+      return response.json().then(function (data) { throw new Error(data.error || ("request failed: " + response.status)); });
+    }
+    return readLines(response, function (event) {
+      if (event.type === "sources") {
+        draft.sources = event.sources.map(function (s) { return { n: s.n, label: s.label, link: s.link }; });
+      } else if (event.type === "text") { draft.text += event.text; drawDraft(); }
+      else if (event.type === "done") { draft.text = event.answer; draft.error = event.error; draft.cited = event.cited; ended = true; }
+    });
   }).then(function () {
-    chat.waiting = false; clearInterval(chat.timer);
+    if (!ended) throw new Error("the answer stopped before its end");
+  }).catch(function (error) { draft.text = ""; draft.error = error.message; }).then(function () {
+    chat.messages.push(draft);
+    chat.waiting = false; chat.draft = null; clearInterval(chat.timer);
     saveChat(); drawChat();
   });
 }

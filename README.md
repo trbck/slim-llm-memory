@@ -396,7 +396,8 @@ parallel = 4                  # model calls at a time for summaries and topic pa
   theme in `wiki.toml` carries (its steps are the open entries of the topics it covers). The steps come
   straight from the ledger, overdue first, with no model call; `x` ticks one off, `q` asks about it.
   A typed question (`/` puts the cursor there) is answered by the `act` model from that role's open
-  entries and the passages a search finds, with each `[n]` linked to its note. When the model fails,
+  entries and the passages a search finds, with each `[n]` linked to its note. With an `ollama:`
+  model the answer appears while it is written. When the model fails,
   the page still lists what the wiki holds for the question. The conversation survives a reload.
 - **MCP.** `claude mcp add wiki -- slim-memory wiki mcp --vault ~/vault` gives a client
   `wiki_search`, `wiki_topics`, `wiki_topic`, `wiki_actions`, `wiki_themes`, `wiki_ledger`,
