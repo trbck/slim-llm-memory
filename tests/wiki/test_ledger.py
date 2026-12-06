@@ -149,3 +149,12 @@ def test_web_ledger_done_and_a_long_paste(cfg, vault):
         server.shutdown()
         server.stop_worker()
         server.server_close()
+
+
+def test_a_line_copied_from_the_form_is_no_entry():
+    summary, records, _ = pages.parse_item(
+        "Hiring sync.\nACTION | <what has to be done> | <owner> | <due date>\n"
+        "ACTION | Send the salary band | <owner> | YYYY-MM-DD\nACTION | Book <the> room | Omar | 2026-12-09")
+    assert summary == "Hiring sync."
+    assert records == [{"kind": "ACTION", "text": "Send the salary band", "owner": "", "due": ""},
+                       {"kind": "ACTION", "text": "Book <the> room", "owner": "Omar", "due": "2026-12-09"}]

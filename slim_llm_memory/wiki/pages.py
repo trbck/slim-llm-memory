@@ -28,6 +28,7 @@ SHOW_SETTLED = 8
 MAX_RECORDS = 12
 RECORD = re.compile(r"^\s*(?:[-*]\s*)?\**(ACTION|DECISION|QUESTION|RISK)\**\s*\|(.+)$", re.I)
 RESOLVED = re.compile(r"^\s*(?:[-*]\s*)?\**RESOLVED\**\s*\|\s*`?([0-9a-f]{10})`?\s*(?:\|(.*))?$", re.I)
+ECHOED = re.compile(r"^<[^<>]*>$")                        # a field of the form itself, like <owner>
 SETTLES = ("ACTION", "QUESTION", "RISK")                   # a decision stands; these three can be settled
 MAX_OFFERED = 25
 
@@ -164,8 +165,11 @@ def parse_item(answer: str) -> tuple[str, list[dict[str, str]], list[dict[str, s
         if not match or not cells[0] or cells[0] == "-":
             kept.append(line)
             continue
+        if ECHOED.match(cells[0]):                         # a small model copies the form's own line: no entry
+            continue
         cells += ["", "", ""]
-        blank = lambda value: "" if value in ("-", "—", "none", "None", "n/a") else value   # noqa: E731
+        blank = lambda value: ("" if value in ("-", "—", "none", "None", "n/a", "YYYY-MM-DD")   # noqa: E731
+                               or ECHOED.match(value) else value)
         records.append({"kind": match.group(1).upper(), "text": cells[0], "owner": blank(cells[1]),
                         "due": blank(cells[2])})
     return " ".join(" ".join(kept).split()), records[:MAX_RECORDS], resolves[:MAX_OFFERED]
