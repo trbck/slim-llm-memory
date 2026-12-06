@@ -28,6 +28,7 @@ topics and a fan-out ``ask`` is one embedding call plus N matrix-vector products
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import time
 from dataclasses import dataclass
@@ -158,6 +159,14 @@ class Library:
         except (KeyError, ValueError):
             return False
 
+    def _slugs(self, archived: bool = False) -> list[str]:
+        base = self.path / ARCHIVE_DIR if archived else self.path
+        try:
+            with os.scandir(base) as found:
+                return sorted(e.name for e in found if e.is_dir() and not e.name.startswith((".", "_")))
+        except FileNotFoundError:
+            return []
+
     def topics(self, *, archived: bool = False) -> list[TopicInfo]:
         """Active topics (or the archived ones), alphabetical. Cheap: reads manifests, opens nothing."""
         base = self.path / ARCHIVE_DIR if archived else self.path
@@ -259,9 +268,9 @@ class Library:
         if topics is not None:
             wanted = [self._find(n) for n in topics]
         else:
-            wanted = [(i.slug, False) for i in self.topics()]
-            if include_archived:
-                wanted += [(i.slug, True) for i in self.topics(archived=True)]
+            wanted = [(slug, False) for slug in self._slugs()]   # not topics(): that counts every
+            if include_archived:                                 # topic's documents from disk
+                wanted += [(slug, True) for slug in self._slugs(archived=True)]
         for slug, archived in wanted:
             readiness.require_ready(self._dir(slug, archived))
         return [(self._open_dir(slug, archived), archived) for slug, archived in wanted]

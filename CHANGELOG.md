@@ -11,6 +11,10 @@
 - Faster wiki sync: 400 notes with an instant model in 11.8 s instead of 32.9 s. The state file is
   written compact (it was the slow part: one indented dump per note), and filing a note builds the
   ledger of its own topic only. The changes page takes 16 ms instead of 49 ms.
+- Faster queries over many topics: the readiness file of a topic is parsed once and read again only
+  when it was replaced, and routing lists the topic folders without counting their documents. A
+  question over 40 topics takes 108 ms instead of 293 ms, and the 400-note sync above takes about a
+  third of the time it took before this change (8.0 s against 22.9 s, measured on a busy machine).
 - Embeddings without Ollama: `pip install "slim-llm-memory[onnx]"`, then `embedder="onnx:minilm"`
   (English) or `"onnx:multilingual"` (multilingual-e5-small). A question is embedded in 7 to 30 ms
   instead of about 770 ms on a CPU.

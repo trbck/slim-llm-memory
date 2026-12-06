@@ -17,10 +17,31 @@ class PendingIndexError(ValueError):
     """Memory cannot currently supply complete cited passages; not a zero-hit result."""
 
 
+_cache: dict[str, tuple[tuple[int, int, int], str, dict]] = {}   # state file → (stat, epoch, pending)
+_CACHE_MAX = 4096
+
+
 def state(path: Path) -> dict:
+    """The readiness of a topic directory. A query asks this three times for every topic it touches,
+    so the parsed file is kept and read again only when it was replaced: ``_save`` writes a new file
+    and renames it over the old one, which changes the inode."""
+    name = os.path.join(path, STATE_FILE)
     try:
-        value = json.loads((Path(path) / STATE_FILE).read_text(encoding="utf-8"))
+        st = os.stat(name)
     except FileNotFoundError:
+        _cache.pop(name, None)
+        return {"epoch": None, "pending": {}}
+    except OSError as exc:
+        raise PendingIndexError("Memory unavailable: checkpoint readiness unreadable; retry indexing or use Grep on original sources.") from exc
+    stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
+    hit = _cache.get(name)
+    if hit is not None and hit[0] == stamp:
+        return {"epoch": hit[1], "pending": dict(hit[2])}
+    try:
+        with open(name, encoding="utf-8") as stream:
+            value = json.load(stream)
+    except FileNotFoundError:
+        _cache.pop(name, None)
         return {"epoch": None, "pending": {}}
     except (OSError, ValueError) as exc:
         raise PendingIndexError("Memory unavailable: checkpoint readiness unreadable; retry indexing or use Grep on original sources.") from exc
@@ -28,6 +49,9 @@ def state(path: Path) -> dict:
             or not isinstance(value.get("pending"), dict)
             or any(not isinstance(doc, str) or not isinstance(digest, str) for doc, digest in value["pending"].items())):
         raise PendingIndexError("Memory unavailable: checkpoint readiness invalid; retry indexing or use Grep on original sources.")
+    if len(_cache) >= _CACHE_MAX:
+        _cache.clear()
+    _cache[name] = (stamp, value["epoch"], dict(value["pending"]))
     return value
 
 
